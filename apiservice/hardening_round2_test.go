@@ -225,30 +225,25 @@ func TestNFTTransferCountIsNotCapped(t *testing.T) {
 
 // ---- the assembled HTTP surface: new limits end to end ---------------------------------
 
-func TestHTTPSurface_GraphQLAliasAmplificationRejected(t *testing.T) {
-	f := newFixture(t, auth.Limits{IssuerPerMinute: 100})
+func TestHTTPSurface_GraphQLRequestSizeLimit(t *testing.T) {
+	saved := config.Default.GraphQL.MaxBodyBytes
+	defer func() { config.Default.GraphQL.MaxBodyBytes = saved }()
+	f := newFixture(t, auth.Limits{IssuerPerMinute: 100, GraphQLMaxBodyBytes: 256})
 	require.NoError(t, db.DB().Exec(`CREATE TABLE block_action_partition (sender TEXT, block_height INTEGER)`).Error)
 	require.NoError(t, db.DB().Exec(`INSERT INTO block_action_partition VALUES ('io1owner',1)`).Error)
 
-	alias := func(n int) string {
-		var b strings.Builder
-		b.WriteString("{")
-		for i := 0; i < n; i++ {
-			fmt.Fprintf(&b, " a%d: ActiveAccounts(count:1) { activeAccounts }", i)
-		}
-		b.WriteString("}")
-		return b.String()
-	}
-	rr := f.do("POST", "/graphql", alias(20), f.token())
+	small := `{ ActiveAccounts(count:1) { activeAccounts } }`
+	big := `{ ActiveAccounts(count:1) { activeAccounts } }` + strings.Repeat(" ", 1000)
+
+	rr := f.do("POST", "/graphql", small, f.token())
+	require.Equal(t, http.StatusOK, rr.Code)
+	require.Contains(t, rr.Body.String(), `"activeAccounts"`, "a request within the limit still executes")
+
+	rr = f.do("POST", "/graphql", big, f.token())
 	require.Equal(t, http.StatusBadRequest, rr.Code)
 	require.NotContains(t, rr.Body.String(), `"activeAccounts"`, "nothing was executed")
 
-	rr = f.do("POST", "/graphql", alias(10), f.token())
-	require.Equal(t, http.StatusOK, rr.Code)
-	require.Equal(t, 10, strings.Count(rr.Body.String(), `"activeAccounts"`))
-
-	// The same limit applies to GET.
-	rr = f.do("GET", "/graphql?query="+strings.ReplaceAll(alias(20), " ", "+"), "", f.token())
+	rr = f.do("GET", "/graphql?query="+strings.ReplaceAll(big, " ", "+"), "", f.token())
 	require.Equal(t, http.StatusBadRequest, rr.Code)
 }
 

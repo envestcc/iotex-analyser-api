@@ -42,9 +42,7 @@ var (
 			MaxTrackedKeys:  100000,
 		},
 		GraphQL: GraphQL{
-			MaxBodyBytes:  64 * 1024,
-			MaxRootFields: 10,
-			MaxNodes:      10000,
+			MaxBodyBytes: 64 * 1024,
 		},
 		Pagination: Pagination{
 			MaxPageSize: 5000,
@@ -121,17 +119,10 @@ type (
 		// in memory; beyond it the least recently used counter is dropped.
 		MaxTrackedKeys int `yaml:"maxTrackedKeys" env:"RATE_LIMIT_MAX_TRACKED_KEYS"`
 	}
-	// GraphQL bounds what one /graphql request may ask for.
+	// GraphQL bounds one /graphql request.
 	GraphQL struct {
 		// MaxBodyBytes is the largest accepted request body / query string.
 		MaxBodyBytes int64 `yaml:"maxBodyBytes" env:"GRAPHQL_MAX_BODY_BYTES"`
-		// MaxRootFields is the most root fields (aliases and expanded
-		// fragments included) one operation may select.
-		MaxRootFields int `yaml:"maxRootFields" env:"GRAPHQL_MAX_ROOT_FIELDS"`
-		// MaxNodes bounds how many selections (fields, fragment spreads,
-		// inline fragments) the pre-execution analysis of one request may
-		// visit; a request over it is rejected.
-		MaxNodes int `yaml:"maxNodes" env:"GRAPHQL_MAX_NODES"`
 	}
 	// Pagination bounds list endpoints.
 	Pagination struct {

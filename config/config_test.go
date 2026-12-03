@@ -29,8 +29,6 @@ func TestHardeningDefaults(t *testing.T) {
 	require.Equal(t, 64, c.RateLimit.MaxConcurrent)
 	require.Equal(t, 100000, c.RateLimit.MaxTrackedKeys)
 	require.Equal(t, int64(64*1024), c.GraphQL.MaxBodyBytes)
-	require.Equal(t, 10, c.GraphQL.MaxRootFields)
-	require.Equal(t, 10000, c.GraphQL.MaxNodes)
 	require.Equal(t, uint64(5000), c.Pagination.MaxPageSize)
 	require.False(t, c.Server.GrpcReflectionEnabled(), "reflection is off by default")
 	require.Equal(t, "127.0.0.1:8888", c.Server.GrpcListenAddr(), "native gRPC is loopback-only by default")
@@ -47,7 +45,6 @@ func TestRepoConfigYAMLMatchesDefaults(t *testing.T) {
 	require.Equal(t, "X-Real-IP", c.RateLimit.IPHeader)
 	require.Equal(t, 64, c.RateLimit.MaxConcurrent)
 	require.Equal(t, 100000, c.RateLimit.MaxTrackedKeys)
-	require.Equal(t, 10, c.GraphQL.MaxRootFields)
 	require.False(t, c.Server.GrpcReflectionEnabled())
 	require.Equal(t, "127.0.0.1:8888", c.Server.GrpcListenAddr())
 }
@@ -80,8 +77,6 @@ rateLimit:
   maxTrackedKeys: 500
 graphql:
   maxBodyBytes: 1024
-  maxRootFields: 3
-  maxNodes: 50
 pagination:
   maxPageSize: 1000
 `)
@@ -92,8 +87,6 @@ pagination:
 	require.Equal(t, 8, c.RateLimit.MaxConcurrent)
 	require.Equal(t, 500, c.RateLimit.MaxTrackedKeys)
 	require.Equal(t, int64(1024), c.GraphQL.MaxBodyBytes)
-	require.Equal(t, 3, c.GraphQL.MaxRootFields)
-	require.Equal(t, 50, c.GraphQL.MaxNodes)
 	require.Equal(t, uint64(1000), c.Pagination.MaxPageSize)
 }
 
@@ -102,14 +95,13 @@ func TestEnvOverridesYAML(t *testing.T) {
 	t.Setenv("RATE_LIMIT_IP_ENABLED", "true")
 	t.Setenv("MAX_PAGE_SIZE", "250")
 	t.Setenv("RATE_LIMIT_MAX_CONCURRENT", "7")
-	t.Setenv("GRAPHQL_MAX_ROOT_FIELDS", "4")
+	t.Setenv("GRAPHQL_MAX_BODY_BYTES", "2048")
 	c := load(t, "server:\n  grpcListenHost: 127.0.0.1\n")
 	require.Equal(t, "10.1.2.3:8888", c.Server.GrpcListenAddr())
 	require.Equal(t, "10.1.2.3:8888", c.Server.GrpcDialAddr())
 	require.True(t, c.RateLimit.IPEnabled)
 	require.Equal(t, uint64(250), c.Pagination.MaxPageSize)
 	require.Equal(t, 7, c.RateLimit.MaxConcurrent)
-	require.Equal(t, 4, c.GraphQL.MaxRootFields)
 }
 
 // An environment variable set to false must beat a true from YAML or from the

@@ -361,6 +361,6 @@ func TestLimiterDefaults(t *testing.T) {
 	l := NewLimiter(Limits{})
 	require.Equal(t, Limits{
 		IssuerPerMinute: 5, IPEnabled: false, IPPerMinute: 120, IPHeader: "X-Real-IP",
-		MaxConcurrent: 64, MaxTrackedKeys: 100000, GraphQLMaxBodyBytes: 64 * 1024, GraphQLMaxRootFields: 10, GraphQLMaxNodes: 10000,
+		MaxConcurrent: 64, MaxTrackedKeys: 100000, GraphQLMaxBodyBytes: 64 * 1024,
 	}, l.Limits())
 }

@@ -37,8 +37,6 @@ const (
 	defaultMaxConcurrent   = 64
 	defaultMaxTrackedKeys  = 100000
 	defaultMaxBodyBytes    = 64 * 1024
-	defaultMaxRootFields   = 10
-	defaultMaxNodes        = 10000
 	window                 = time.Minute
 )
 
@@ -53,12 +51,9 @@ type Limits struct {
 	MaxConcurrent int
 	// MaxTrackedKeys bounds the issuer and client-IP counters (LRU eviction).
 	MaxTrackedKeys int
-	// GraphQLMaxBodyBytes and GraphQLMaxRootFields bound one /graphql request.
-	GraphQLMaxBodyBytes  int64
-	GraphQLMaxRootFields int
-	// GraphQLMaxNodes bounds how many selections the pre-execution analysis
-	// of one request may visit.
-	GraphQLMaxNodes int
+	// GraphQLMaxBodyBytes bounds the size of one /graphql request body or
+	// query string.
+	GraphQLMaxBodyBytes int64
 }
 
 // LimitsFromConfig reads the rate-limit settings from config.Default.
@@ -72,9 +67,7 @@ func LimitsFromConfig() Limits {
 		MaxConcurrent:   c.MaxConcurrent,
 		MaxTrackedKeys:  c.MaxTrackedKeys,
 
-		GraphQLMaxBodyBytes:  config.Default.GraphQL.MaxBodyBytes,
-		GraphQLMaxRootFields: config.Default.GraphQL.MaxRootFields,
-		GraphQLMaxNodes:      config.Default.GraphQL.MaxNodes,
+		GraphQLMaxBodyBytes: config.Default.GraphQL.MaxBodyBytes,
 	}
 }
 
@@ -109,12 +102,6 @@ func NewLimiter(l Limits) *Limiter {
 	}
 	if l.GraphQLMaxBodyBytes <= 0 {
 		l.GraphQLMaxBodyBytes = defaultMaxBodyBytes
-	}
-	if l.GraphQLMaxRootFields <= 0 {
-		l.GraphQLMaxRootFields = defaultMaxRootFields
-	}
-	if l.GraphQLMaxNodes <= 0 {
-		l.GraphQLMaxNodes = defaultMaxNodes
 	}
 	lim := &Limiter{limits: l}
 	if l.MaxConcurrent > 0 {

@@ -139,8 +139,8 @@ func NewRESTMiddleware(l *Limiter) func(http.Handler) http.Handler {
 //     token; the page executes nothing.
 //   - Everything else, including GET with a `query` (the gateway runs it) and
 //     every POST, requires a valid JWT and is rate limited like the REST API.
-//     Requests that are too large, do not parse, or select too many root
-//     fields (aliases and fragments included) get a 400 before execution.
+//     A request whose body or query string exceeds the configured size gets a
+//     400 before execution; the query itself is not parsed here.
 //
 // Authentication failures keep the GraphQL error envelope and HTTP 200 that
 // the endpoint has always used.
@@ -152,7 +152,7 @@ func NewGraphQLMiddleware(l *Limiter, playground http.Handler) func(http.Handler
 	return func(h http.Handler) http.Handler {
 		// Reached only after authentication and quotas have passed.
 		bounded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if l.checkGraphQLRequest(w, r) {
+			if l.checkGraphQLSize(w, r) {
 				h.ServeHTTP(w, r)
 			}
 		})

@@ -145,96 +145,6 @@ func gqlGate(l Limits) (http.Handler, *backend) {
 	return NewGraphQLMiddleware(NewLimiter(l), playground())(be), be
 }
 
-func aliases(n int) string {
-	var b strings.Builder
-	b.WriteString("{")
-	for i := 0; i < n; i++ {
-		fmt.Fprintf(&b, " a%d: ActiveAccounts(count: 1) { activeAccounts }", i)
-	}
-	b.WriteString(" }")
-	return b.String()
-}
-
-func TestGraphQLRootFieldLimit(t *testing.T) {
-	iss := newTestIssuer(t)
-	send := func(h http.Handler, query string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("POST", graphqlPath, strings.NewReader(query))
-		req.RemoteAddr = "192.0.2.1:1"
-		req.Header.Set("Authorization", bearer(iss.token(t)))
-		rr := httptest.NewRecorder()
-		h.ServeHTTP(rr, req)
-		return rr
-	}
-
-	cases := []struct {
-		name, query string
-		ok          bool
-	}{
-		{"10 aliases ok", aliases(10), true},
-		{"11 aliases rejected", aliases(11), false},
-		{"20 aliases rejected", aliases(20), false},
-		{"single field ok", `{ ActiveAccounts(count: 1) { activeAccounts } }`, true},
-		{"named operation ok", `query Q { a: ActiveAccounts { x } }`, true},
-		{"json body, too many", `{"query":"` + strings.ReplaceAll(aliases(12), `"`, `\"`) + `"}`, false},
-		{"json body, ok", `{"query":"{ a: ActiveAccounts { x } }","variables":{}}`, true},
-		{"fragment expansion counted", `query { ...F ...F } fragment F on Query { ` + strings.Repeat("x: ActiveAccounts ", 6) + `}`, false},
-		{"fragment within limit", `query { ...F } fragment F on Query { ` + strings.Repeat("x: ActiveAccounts ", 6) + `}`, true},
-		{"inline fragment counted", `{ ... on Query { ` + strings.Repeat("x: ActiveAccounts ", 12) + `} }`, false},
-		{"nested fragments counted", `{ ...A ...A } fragment A on Query { ...B ...B } fragment B on Query { ` + strings.Repeat("x: ActiveAccounts ", 4) + `}`, false},
-		{"cyclic fragments rejected", `{ ...A } fragment A on Query { ...B } fragment B on Query { ...A }`, false},
-		{"fragment bomb rejected quickly", bomb(), false},
-		{"syntax error rejected", `{ ActiveAccounts(`, false},
-		{"empty query rejected", ``, false},
-		{"nested selection not counted as root", `{ ActiveAccounts { a b c d e f g h i j k l m n } }`, true},
-		{"introspection field counts", `{ __schema { types { name } } ` + strings.Repeat("x: ActiveAccounts ", 10) + `}`, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			h, be := gqlGate(Limits{IssuerPerMinute: 1000})
-			rr := send(h, c.query)
-			if c.ok {
-				require.Equal(t, 200, rr.Code)
-				require.Equal(t, 1, be.hits)
-			} else {
-				require.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
-				require.Contains(t, rr.Body.String(), "errors")
-				require.Equal(t, 0, be.hits, "must not reach the executor")
-			}
-		})
-	}
-}
-
-// bomb builds fragments that expand to 2^30 fields if counted naively.
-func bomb() string {
-	var b strings.Builder
-	b.WriteString("{ ...F0 }")
-	for i := 0; i < 30; i++ {
-		fmt.Fprintf(&b, " fragment F%d on Query { ...F%d ...F%d }", i, i+1, i+1)
-	}
-	b.WriteString(" fragment F30 on Query { x: ActiveAccounts }")
-	return b.String()
-}
-
-func TestGraphQLOperationNameSelectsWhichOperationIsCounted(t *testing.T) {
-	doc := `query Small { a: ActiveAccounts } query Big ` + aliases(15)
-	send := func(h http.Handler, body string) int {
-		req := httptest.NewRequest("POST", graphqlPath, strings.NewReader(body))
-		req.RemoteAddr = "192.0.2.1:1"
-		req.Header.Set("Authorization", bearer(newTestIssuer(t).token(t)))
-		rr := httptest.NewRecorder()
-		h.ServeHTTP(rr, req)
-		return rr.Code
-	}
-	h, _ := gqlGate(Limits{IssuerPerMinute: 1000})
-	require.Equal(t, 200, send(h, `{"query":`+jsonString(doc)+`,"operationName":"Small"}`))
-	require.Equal(t, 400, send(h, `{"query":`+jsonString(doc)+`,"operationName":"Big"}`))
-	require.Equal(t, 400, send(h, `{"query":`+jsonString(doc)+`}`), "no operation name: the largest operation counts")
-}
-
-func jsonString(s string) string {
-	return `"` + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) + `"`
-}
-
 func TestGraphQLBodyAndQuerySizeLimit(t *testing.T) {
 	h, be := gqlGate(Limits{IssuerPerMinute: 1000, GraphQLMaxBodyBytes: 1024})
 	iss := newTestIssuer(t)
@@ -287,25 +197,27 @@ type noLen struct{ r *strings.Reader }
 func (n noLen) Read(p []byte) (int, error) { return n.r.Read(p) }
 func io_noLen(s string) noLen              { return noLen{strings.NewReader(s)} }
 
-func TestGraphQLLimitsApplyToGETAndToWhitelisted(t *testing.T) {
+func TestGraphQLSizeLimitAppliesToGETAndToWhitelisted(t *testing.T) {
 	iss := newTestIssuer(t)
 	orig := whitelistID
 	whitelistID = append(append([]string{}, orig...), iss.addr)
 	defer func() { whitelistID = orig }()
-	h, be := gqlGate(Limits{})
-	rr := do(h, "GET", graphqlPath+"?query="+strings.ReplaceAll(aliases(20), " ", "+"), bearer(iss.token(t)), nil)
+	_, be := gqlGate(Limits{})
+	var h http.Handler
+	h, be = gqlGate(Limits{GraphQLMaxBodyBytes: 100})
+	rr := do(h, "GET", graphqlPath+"?query="+strings.Repeat("a", 500), bearer(iss.token(t)), nil)
 	require.Equal(t, 400, rr.Code)
 	require.Equal(t, 0, be.hits)
-	rr = do(h, "GET", graphqlPath+"?query="+strings.ReplaceAll(aliases(2), " ", "+"), bearer(iss.token(t)), nil)
+	rr = do(h, "GET", graphqlPath+"?query=%7Ba%7D", bearer(iss.token(t)), nil)
 	require.Equal(t, 200, rr.Code)
 	require.Equal(t, 1, be.hits)
 }
 
 func TestGraphQLRejectedRequestsStillCountAgainstQuota(t *testing.T) {
-	h, _ := gqlGate(Limits{IssuerPerMinute: 2})
+	h, _ := gqlGate(Limits{IssuerPerMinute: 2, GraphQLMaxBodyBytes: 100})
 	iss := newTestIssuer(t)
 	for i := 0; i < 2; i++ {
-		req := httptest.NewRequest("POST", graphqlPath, strings.NewReader(aliases(50)))
+		req := httptest.NewRequest("POST", graphqlPath, strings.NewReader(strings.Repeat("a", 500)))
 		req.RemoteAddr = "192.0.2.1:1"
 		req.Header.Set("Authorization", bearer(iss.token(t)))
 		rr := httptest.NewRecorder()

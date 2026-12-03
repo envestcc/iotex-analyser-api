@@ -33,16 +33,10 @@ rateLimit:
   # once their windows have expired; when the table is full of live counters,
   # additional keys share one overflow counter limited like any other key.
   maxTrackedKeys: 100000
-# Limits on a single /graphql request. Over-limit requests get HTTP 400.
+# Limit on a single /graphql request (body, or query string for GET). Over the
+# limit gets HTTP 400.
 graphql:
   maxBodyBytes: 65536
-  # Root fields per operation, aliases and expanded fragments included.
-  maxRootFields: 10
-  # Selections (fields, fragment spreads, inline fragments) the pre-execution
-  # analysis of one request may visit.
-  maxNodes: 10000
-  # Names are limited to 512 characters, numbers to 64 and string literals to
-  # 8 KiB; fragment spreads must refer to a defined fragment.
 pagination:
   # Largest page one request can fetch; bigger "first"/"limit"/"size" values are
   # clamped to it. Env override: MAX_PAGE_SIZE.
