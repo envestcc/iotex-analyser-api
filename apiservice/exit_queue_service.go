@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/iotexproject/iotex-analyser-api/api"
+	"github.com/iotexproject/iotex-analyser-api/common"
 	"github.com/iotexproject/iotex-analyser-api/db"
 	"github.com/iotexproject/iotex-analyser-api/model"
 	"github.com/pkg/errors"
@@ -15,15 +16,13 @@ type ExitQueueService struct {
 	api.UnimplementedExitQueueServiceServer
 }
 
+// exitQueueMaxPageSize is the per-request ceiling for GetExitQueue; the global
+// pagination maximum applies as well if it is lower.
+const exitQueueMaxPageSize = 100
+
 func (s *ExitQueueService) GetExitQueue(ctx context.Context, req *api.GetExitQueueRequest) (*api.GetExitQueueResponse, error) {
-	skip := req.GetSkip()
-	first := req.GetFirst()
-	if first <= 0 {
-		first = 20
-	}
-	if first > 100 {
-		first = 100
-	}
+	skip := int64(common.PageOffsetSigned(req.GetSkip()))
+	first := int64(common.PageLimitCapped(uint64(max(req.GetFirst(), 0)), 20, exitQueueMaxPageSize))
 
 	query := db.DB().WithContext(ctx).Model(&model.CandidateExitQueue{})
 	if statuses := req.GetStatuses(); len(statuses) > 0 {

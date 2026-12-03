@@ -63,7 +63,9 @@ func errorSanitizingUnaryInterceptor(
 	return resp, nil
 }
 
-// errorSanitizingStreamInterceptor applies sanitizeError to every streaming call.
+// errorSanitizingStreamInterceptor applies sanitizeError to every streaming
+// call. It must sit outside the stream recovery interceptor so a recovered
+// panic is sanitized like any other error.
 func errorSanitizingStreamInterceptor(
 	srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler,
 ) error {

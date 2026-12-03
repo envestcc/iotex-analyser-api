@@ -464,13 +464,8 @@ func (s *AccountService) GetAuthorizationsByAuthority(ctx context.Context, req *
 	}
 
 	skip := int(req.GetSkip())
-	first := int(req.GetFirst())
-	if first <= 0 {
-		first = 20
-	}
-	if first > maxAuthorizationListLimit {
-		first = maxAuthorizationListLimit
-	}
+	skip = int(common.PageOffsetOf(uint64(skip)))
+	first := int(common.PageLimitCapped(uint64(req.GetFirst()), 20, maxAuthorizationListLimit))
 
 	// Use the package-level DB handle (initialized once at startup) rather
 	// than calling db.Connect() per request, which would re-init the global

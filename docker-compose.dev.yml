@@ -26,6 +26,9 @@ services:
       GOFLAGS: "-buildvcs=false"
       GOCACHE: /tmp/gocache
       CGO_ENABLED: "1"
+      # Local debugging publishes gRPC on 8888; the default is loopback-only.
+      GRPC_LISTEN_HOST: "0.0.0.0"
+      GRPC_DISABLE_REFLECTION: "false"
     volumes:
       - .:/app
       - ${HOME}/go/pkg/mod:/go/pkg/mod:ro   # host module cache (read-only)

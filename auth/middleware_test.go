@@ -55,7 +55,11 @@ func (b *backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func do(h http.Handler, method, path, authz string, hdr map[string]string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+	body := `{}`
+	if strings.HasPrefix(path, graphqlPath) {
+		body = `{ a: ActiveAccounts }` // a minimal valid GraphQL document
+	}
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.RemoteAddr = "192.0.2.1:1234"
 	if authz != "" {
 		req.Header.Set("Authorization", authz)
@@ -271,12 +275,12 @@ func TestGraphQLGate(t *testing.T) {
 		require.Equal(t, 200, do(h, "POST", graphqlPath, bearer(newTestIssuer(t).token(t)), nil).Code)
 		require.Equal(t, 429, do(h, "POST", graphqlPath, bearer(newTestIssuer(t).token(t)), nil).Code)
 	})
-	t.Run("OPTIONS passes through", func(t *testing.T) {
-		h, be := newGate(Limits{IPEnabled: true, IPPerMinute: 1})
-		for i := 0; i < 5; i++ {
-			require.Equal(t, 200, do(h, "OPTIONS", graphqlPath, "", nil).Code)
-		}
-		require.Equal(t, 5, be.hits)
+	t.Run("OPTIONS is answered cheaply without reaching the runtime", func(t *testing.T) {
+		h, be := newGate(Limits{})
+		rr := do(h, "OPTIONS", graphqlPath, "", nil)
+		require.Equal(t, http.StatusNoContent, rr.Code)
+		require.Equal(t, "GET, POST, OPTIONS", rr.Header().Get("Allow"))
+		require.Equal(t, 0, be.hits)
 	})
 }
 
@@ -332,5 +336,8 @@ func TestClientIP(t *testing.T) {
 
 func TestLimiterDefaults(t *testing.T) {
 	l := NewLimiter(Limits{})
-	require.Equal(t, Limits{IssuerPerMinute: 5, IPEnabled: false, IPPerMinute: 120, IPHeader: "X-Real-IP"}, l.Limits())
+	require.Equal(t, Limits{
+		IssuerPerMinute: 5, IPEnabled: false, IPPerMinute: 120, IPHeader: "X-Real-IP",
+		MaxConcurrent: 64, MaxTrackedKeys: 100000, GraphQLMaxBodyBytes: 64 * 1024, GraphQLMaxRootFields: 10,
+	}, l.Limits())
 }

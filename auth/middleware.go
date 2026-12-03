@@ -106,7 +106,7 @@ func NewRESTMiddleware(l *Limiter) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isUnauthenticatedAPI(r.URL.Path) {
 				ctx := context.WithValue(r.Context(), WhitelistCtxKey, true)
-				l.byIP(h).ServeHTTP(w, r.WithContext(ctx))
+				l.anonymous(h).ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 			claims, err := Authenticate(r.Header.Get("Authorization"))
@@ -132,19 +132,33 @@ func NewRESTMiddleware(l *Limiter) func(http.Handler) http.Handler {
 
 // NewGraphQLMiddleware guards /graphql.
 //
-//   - OPTIONS passes straight through.
+//   - OPTIONS is answered directly with a cheap 204 and never reaches the
+//     GraphQL runtime; it still counts toward the IP quota and the
+//     concurrency cap.
 //   - A GET without a `query` parameter shows the playground page and needs no
 //     token; the page executes nothing.
 //   - Everything else, including GET with a `query` (the gateway runs it) and
 //     every POST, requires a valid JWT and is rate limited like the REST API.
+//     Requests that are too large, do not parse, or select too many root
+//     fields (aliases and fragments included) get a 400 before execution.
 //
 // Authentication failures keep the GraphQL error envelope and HTTP 200 that
 // the endpoint has always used.
 func NewGraphQLMiddleware(l *Limiter, playground http.Handler) func(http.Handler) http.Handler {
+	options := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Allow", "GET, POST, OPTIONS")
+		w.WriteHeader(http.StatusNoContent)
+	})
 	return func(h http.Handler) http.Handler {
+		// Reached only after authentication and quotas have passed.
+		bounded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if l.checkGraphQLRequest(w, r) {
+				h.ServeHTTP(w, r)
+			}
+		})
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodOptions {
-				h.ServeHTTP(w, r)
+				l.anonymous(options).ServeHTTP(w, r)
 				return
 			}
 			if r.Method == http.MethodGet && !r.URL.Query().Has("query") {
@@ -166,10 +180,10 @@ func NewGraphQLMiddleware(l *Limiter, playground http.Handler) func(http.Handler
 			}
 			r = r.WithContext(context.WithValue(r.Context(), TokenCtxKey, claims))
 			if IsWhitelistedIssuer(claims.Address) {
-				h.ServeHTTP(w, r)
+				bounded.ServeHTTP(w, r)
 				return
 			}
-			l.byIssuerAndIP(h).ServeHTTP(w, r)
+			l.byIssuerAndIP(bounded).ServeHTTP(w, r)
 		})
 	}
 }

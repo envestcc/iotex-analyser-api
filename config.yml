@@ -1,17 +1,19 @@
 server:
   grpcApiPort: 8888
   httpApiPort: 8889
-  # Native gRPC listener. The values below are the defaults (all interfaces,
-  # reflection on) so existing deployments keep working after an upgrade.
-  # Recommended for production, where only this process's GraphQL gateway and
-  # local tooling need gRPC:
-  #   grpcListenHost: 127.0.0.1
-  #   grpcDisableReflection: true
+  # Native gRPC listener. It has no JWT check and no rate limit, so by default
+  # it listens on loopback only and exposes no reflection; the in-process
+  # GraphQL gateway connects over loopback. A deployment that must serve gRPC
+  # to other hosts has to opt in explicitly (and put its own access control in
+  # front), e.g.:
+  #   grpcListenHost: 0.0.0.0
+  #   grpcDisableReflection: false
   # Env overrides: GRPC_LISTEN_HOST, GRPC_DISABLE_REFLECTION.
-  grpcListenHost: ""
-  grpcDisableReflection: false
+  grpcListenHost: 127.0.0.1
+  grpcDisableReflection: true
 # Request quotas, per minute. Env overrides: RATE_LIMIT_ISSUER_PER_MINUTE,
-# RATE_LIMIT_IP_ENABLED, RATE_LIMIT_IP_PER_MINUTE, RATE_LIMIT_IP_HEADER.
+# RATE_LIMIT_IP_ENABLED, RATE_LIMIT_IP_PER_MINUTE, RATE_LIMIT_IP_HEADER,
+# RATE_LIMIT_MAX_CONCURRENT, RATE_LIMIT_MAX_TRACKED_KEYS.
 rateLimit:
   # Per JWT issuer address (whitelisted issuers are never limited).
   issuerPerMinute: 5
@@ -24,6 +26,17 @@ rateLimit:
   # Header the reverse proxy sets to the client IP; RemoteAddr is used when the
   # header is missing or not an IP.
   ipHeader: X-Real-IP
+  # Most non-whitelisted / unauthenticated requests executing at once; extra
+  # requests get 503. Independent of caller identity and IP. Negative disables.
+  maxConcurrent: 64
+  # Most issuer / client-IP counters kept in memory (least recently used are
+  # dropped first).
+  maxTrackedKeys: 100000
+# Limits on a single /graphql request. Over-limit requests get HTTP 400.
+graphql:
+  maxBodyBytes: 65536
+  # Root fields per operation, aliases and expanded fragments included.
+  maxRootFields: 10
 pagination:
   # Largest page one request can fetch; bigger "first"/"limit"/"size" values are
   # clamped to it. Env override: MAX_PAGE_SIZE.

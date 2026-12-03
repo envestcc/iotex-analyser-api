@@ -92,3 +92,13 @@ func TestAddressNormalizes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "io1abc", *got)
 }
+
+func TestPageLimitCapped(t *testing.T) {
+	withMaxPageSize(t, 5000)
+	require.Equal(t, uint64(100), PageLimitCapped(1<<40, 20, 100), "the endpoint ceiling applies")
+	require.Equal(t, uint64(20), PageLimitCapped(0, 20, 100))
+	require.Equal(t, uint64(50), PageLimitCapped(50, 20, 100))
+	withMaxPageSize(t, 7)
+	require.Equal(t, uint64(7), PageLimitCapped(1<<40, 20, 100), "a lower global maximum wins")
+	require.Equal(t, uint64(7), PageLimitCapped(0, 50, 100), "so does it for the default")
+}

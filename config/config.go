@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -25,12 +26,24 @@ var (
 		Server: Server{
 			GrpcAPIPort: 8888,
 			HTTPAPIPort: 8889,
+			// The native gRPC port has no authentication or rate limiting, so
+			// it listens on loopback only and exposes no reflection unless a
+			// deployment opts in. The in-process GraphQL gateway connects over
+			// loopback.
+			GrpcListenHost:        "127.0.0.1",
+			GrpcDisableReflection: true,
 		},
 		RateLimit: RateLimit{
 			IssuerPerMinute: 5,
 			IPEnabled:       false,
 			IPPerMinute:     120,
 			IPHeader:        "X-Real-IP",
+			MaxConcurrent:   64,
+			MaxTrackedKeys:  100000,
+		},
+		GraphQL: GraphQL{
+			MaxBodyBytes:  64 * 1024,
+			MaxRootFields: 10,
 		},
 		Pagination: Pagination{
 			MaxPageSize: 5000,
@@ -74,14 +87,14 @@ type (
 		GrpcAPIPort int `yaml:"grpcApiPort" env:"GRPC_API_PORT"`
 		HTTPAPIPort int `yaml:"httpApiPort" env:"HTTP_API_PORT"`
 		// GrpcListenHost is the interface the native gRPC server binds to.
-		// Empty (the default) binds every interface, which is the historical
-		// behaviour. Set it to 127.0.0.1 when only the in-process GraphQL
-		// gateway and local tooling need to reach gRPC.
+		// Defaults to 127.0.0.1: the native gRPC port has no JWT check and no
+		// rate limit, so it should not be reachable from outside the host.
+		// Use "0.0.0.0" (or "") to listen on every interface -- for example
+		// inside a container whose gRPC port is published -- only where that
+		// exposure is intended.
 		GrpcListenHost string `yaml:"grpcListenHost" env:"GRPC_LISTEN_HOST"`
-		// GrpcDisableReflection turns gRPC server reflection off. It is phrased
-		// as a "disable" flag so that the zero value keeps the historical
-		// default (reflection on) and so that an env value of `true` is not
-		// lost in the env/YAML merge, which only overrides with non-zero values.
+		// GrpcDisableReflection turns gRPC server reflection off (the
+		// default). Set it to false to register reflection.
 		GrpcDisableReflection bool `yaml:"grpcDisableReflection" env:"GRPC_DISABLE_REFLECTION"`
 	}
 	// RateLimit configures request quotas. All windows are one minute.
@@ -98,6 +111,22 @@ type (
 		// IPHeader names the request header that carries the client IP. When
 		// the header is absent or not an IP, the connection's RemoteAddr is used.
 		IPHeader string `yaml:"ipHeader" env:"RATE_LIMIT_IP_HEADER"`
+		// MaxConcurrent caps how many requests from non-whitelisted callers
+		// (and the unauthenticated endpoints) may be executing at once; more
+		// get 503. It does not depend on who the caller claims to be. Zero uses
+		// the default; a negative value disables the cap.
+		MaxConcurrent int `yaml:"maxConcurrent" env:"RATE_LIMIT_MAX_CONCURRENT"`
+		// MaxTrackedKeys bounds how many issuer / client-IP counters are kept
+		// in memory; beyond it the least recently used counter is dropped.
+		MaxTrackedKeys int `yaml:"maxTrackedKeys" env:"RATE_LIMIT_MAX_TRACKED_KEYS"`
+	}
+	// GraphQL bounds what one /graphql request may ask for.
+	GraphQL struct {
+		// MaxBodyBytes is the largest accepted request body / query string.
+		MaxBodyBytes int64 `yaml:"maxBodyBytes" env:"GRAPHQL_MAX_BODY_BYTES"`
+		// MaxRootFields is the most root fields (aliases and expanded
+		// fragments included) one operation may select.
+		MaxRootFields int `yaml:"maxRootFields" env:"GRAPHQL_MAX_ROOT_FIELDS"`
 	}
 	// Pagination bounds list endpoints.
 	Pagination struct {
@@ -137,6 +166,7 @@ type (
 	Config struct {
 		Server     Server     `yaml:"server"`
 		RateLimit  RateLimit  `yaml:"rateLimit"`
+		GraphQL    GraphQL    `yaml:"graphql"`
 		Pagination Pagination `yaml:"pagination"`
 		Database   Database   `yaml:"database"`
 		RPC        string     `yaml:"rpc" env:"CHAIN_GRPC_ENDPOINT"`
@@ -206,7 +236,44 @@ func New(path string) (cfg *Config, err error) {
 	if err := mergo.Merge(&Default, envCfg, mergo.WithOverride); err != nil {
 		return cfg, errors.Wrap(err, "failed to merge config")
 	}
+	// mergo skips zero values, so an env var set to "false" would not override
+	// a true from the defaults or YAML. Apply every bool env var that is
+	// present, whatever its value.
+	if err := applyBoolEnv(reflect.ValueOf(&Default).Elem(), os.LookupEnv); err != nil {
+		return cfg, err
+	}
 	return
+}
+
+// applyBoolEnv sets each bool field that has an `env` tag from its environment
+// variable when that variable is present (even as "false"), and leaves the
+// field alone when it is not.
+func applyBoolEnv(v reflect.Value, lookup func(string) (string, bool)) error {
+	t := v.Type()
+	for i := 0; i < t.NumField(); i++ {
+		f, ft := v.Field(i), t.Field(i)
+		switch f.Kind() {
+		case reflect.Struct:
+			if err := applyBoolEnv(f, lookup); err != nil {
+				return err
+			}
+		case reflect.Bool:
+			name := strings.Split(ft.Tag.Get("env"), ",")[0]
+			if name == "" {
+				continue
+			}
+			raw, ok := lookup(name)
+			if !ok {
+				continue
+			}
+			b, err := strconv.ParseBool(strings.TrimSpace(raw))
+			if err != nil {
+				return errors.Wrapf(err, "invalid boolean in %s", name)
+			}
+			f.SetBool(b)
+		}
+	}
+	return nil
 }
 
 var (

@@ -167,6 +167,7 @@ func grpcServerOptions() []grpc.ServerOption {
 		grpc.StreamInterceptor(grpc_middleware.ChainStreamServer(
 			grpc_prometheus.StreamServerInterceptor,
 			errorSanitizingStreamInterceptor,
+			grpc_recovery.StreamServerInterceptor(grpc_recovery.WithRecoveryHandler(customFunc)),
 		)),
 		grpc.UnaryInterceptor(grpc_middleware.ChainUnaryServer(
 			grpc_prometheus.UnaryServerInterceptor,
@@ -184,17 +185,27 @@ func StartGRPCService(ctx context.Context) error {
 		return err
 	}
 	log.Printf("gRPC listening on %s (reflection=%v)", lis.Addr(), config.Default.Server.GrpcReflectionEnabled())
+	if tcp, ok := lis.Addr().(*net.TCPAddr); ok && !tcp.IP.IsLoopback() {
+		log.Printf("WARNING: native gRPC is reachable beyond loopback and has no authentication or rate limiting")
+	}
 
+	return newGRPCServer(ctx, registerAPIService).Serve(lis)
+}
+
+// newGRPCServer builds the native gRPC server with the production interceptor
+// chain. register adds the API services (a parameter so tests can substitute
+// their own).
+func newGRPCServer(ctx context.Context, register func(context.Context, *grpc.Server)) *grpc.Server {
 	grpcServer := grpc.NewServer(grpcServerOptions()...)
 	//serviceName: grpc.health.v1.Health
 	grpc_health_v1.RegisterHealthServer(grpcServer, health.NewServer())
-	registerAPIService(ctx, grpcServer)
+	register(ctx, grpcServer)
 	grpc_prometheus.EnableHandlingTimeHistogram()
 	grpc_prometheus.Register(grpcServer)
 	if config.Default.Server.GrpcReflectionEnabled() {
 		reflection.Register(grpcServer)
 	}
-	return grpcServer.Serve(lis)
+	return grpcServer
 }
 
 // playgroundHandler serves the GraphQL playground page.

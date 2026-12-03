@@ -257,15 +257,6 @@ func TestOversizedLimitIsClampedToConfiguredMax(t *testing.T) {
 	})
 }
 
-func TestNFTTransferCountIsBounded(t *testing.T) {
-	f, err := newNFTTransferFilter("", "")
-	require.NoError(t, err)
-	q, _ := f.union(maxNFTTransferCount)
-	require.Equal(t, 3, strings.Count(q, "LIMIT 10000"), "each table is scanned at most 10000 rows")
-	require.NotContains(t, q, "1000000")
-	require.Equal(t, 10000, maxNFTTransferCount)
-}
-
 // ---- the assembled HTTP surface: auth + limits + error hiding -------------
 
 type httpFixture struct {

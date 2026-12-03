@@ -348,10 +348,7 @@ func (s *XRC20Service) GetXRC20Stats(ctx context.Context, req *api.GetXRC20Stats
 	// — a caller passing &Pagination{First: 0} would otherwise get LIMIT 0 and
 	// a confusing Count>0/Items=[] response. Treat First=0 as "use the page
 	// cap" so the homepage call works with an empty Pagination block.
-	first := common.PageSize(req.GetPagination())
-	if first == 0 || first > xrc20StatsMaxPageSize {
-		first = xrc20StatsMaxPageSize
-	}
+	first := common.PageLimitCapped(req.GetPagination().GetFirst(), xrc20StatsMaxPageSize, xrc20StatsMaxPageSize)
 
 	var rows []struct {
 		Address       string

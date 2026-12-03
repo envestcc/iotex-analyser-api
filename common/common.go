@@ -59,6 +59,18 @@ func PageLimit(n, def uint64) uint64 {
 	return n
 }
 
+// PageLimitCapped is PageLimit with an additional, tighter ceiling for
+// endpoints whose queries are expensive enough to need one. The result never
+// exceeds MaxPageSize() either, so lowering the global maximum also lowers
+// these.
+func PageLimitCapped(n, def, ceiling uint64) uint64 {
+	n = PageLimit(n, def)
+	if n > ceiling {
+		return ceiling
+	}
+	return n
+}
+
 // PageLimitSigned is PageLimit for int64 request fields; non-positive values
 // count as "not specified".
 func PageLimitSigned(n int64, def uint64) uint64 {
@@ -92,6 +104,20 @@ func PageSize(req *pagination.Pagination) uint64 {
 		return PageLimit(0, DefaultPageSize)
 	}
 	return PageLimit(req.GetFirst(), DefaultPageSize)
+}
+
+// PageBounds returns the [lo, hi) range of an in-memory list of total items
+// that the request's pagination selects. lo == hi when skip is past the end.
+func PageBounds(total uint64, req *pagination.Pagination) (lo, hi uint64) {
+	lo = PageOffset(req)
+	if lo >= total {
+		return total, total
+	}
+	hi = total
+	if size := PageSize(req); total-lo > size {
+		hi = lo + size
+	}
+	return lo, hi
 }
 
 // PageOffset returns the offset of page

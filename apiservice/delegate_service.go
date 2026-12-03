@@ -54,22 +54,8 @@ func (s *DelegateService) BucketInfo(ctx context.Context, req *api.BucketInfoReq
 				Decay:             bucket.Decay,
 			})
 		}
-		page := req.GetPagination()
-		var skip, first uint64
-
-		if page != nil {
-			skip = page.GetSkip()
-			first = page.GetFirst()
-		}
-		if skip >= uint64(len(bucketInfo)) {
-			bucketInfoList.BucketInfo = make([]*api.BucketInfo, 0)
-			bucketInfoLists = append(bucketInfoLists, bucketInfoList)
-			continue
-		}
-		if uint64(len(bucketInfo))-skip < first {
-			first = uint64(len(bucketInfo)) - skip
-		}
-		bucketInfoList.BucketInfo = bucketInfo[skip : skip+first]
+		lo, hi := common.PageBounds(uint64(len(bucketInfo)), req.GetPagination())
+		bucketInfoList.BucketInfo = bucketInfo[lo:hi:hi]
 		bucketInfoLists = append(bucketInfoLists, bucketInfoList)
 	}
 	sort.Slice(bucketInfoLists, func(i, j int) bool { return bucketInfoLists[i].EpochNumber < bucketInfoLists[j].EpochNumber })
@@ -136,25 +122,15 @@ func (s *DelegateService) BookKeeping(ctx context.Context, req *api.BookKeepingR
 	}
 	resp.Exist = resp.Count > 0
 
-	page := req.GetPagination()
-	var skip, first uint64
-
-	if page != nil {
-		skip = page.GetSkip()
-		first = page.GetFirst()
-	}
+	skip := common.PageOffset(req.GetPagination())
+	first := common.PageSize(req.GetPagination())
 	if skip >= uint64(resp.Count) {
 		return nil, status.Error(codes.InvalidArgument, "invalid pagination skip number")
 	}
 	if resp.Count-skip < first {
 		first = resp.Count - skip
 	}
-	if first == skip && first == 0 {
-		resp.RewardDistribution = rds
-		return resp, nil
-	} else {
-		resp.RewardDistribution = rds[skip : skip+first]
-	}
+	resp.RewardDistribution = rds[skip : skip+first]
 	return resp, nil
 }
 

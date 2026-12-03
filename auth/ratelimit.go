@@ -34,6 +34,10 @@ const (
 	defaultIssuerPerMinute = 5
 	defaultIPPerMinute     = 120
 	defaultIPHeader        = "X-Real-IP"
+	defaultMaxConcurrent   = 64
+	defaultMaxTrackedKeys  = 100000
+	defaultMaxBodyBytes    = 64 * 1024
+	defaultMaxRootFields   = 10
 	window                 = time.Minute
 )
 
@@ -43,6 +47,14 @@ type Limits struct {
 	IPEnabled       bool
 	IPPerMinute     int
 	IPHeader        string
+	// MaxConcurrent caps requests executing at once from non-whitelisted
+	// callers and the unauthenticated endpoints (0: default, <0: no cap).
+	MaxConcurrent int
+	// MaxTrackedKeys bounds the issuer and client-IP counters (LRU eviction).
+	MaxTrackedKeys int
+	// GraphQLMaxBodyBytes and GraphQLMaxRootFields bound one /graphql request.
+	GraphQLMaxBodyBytes  int64
+	GraphQLMaxRootFields int
 }
 
 // LimitsFromConfig reads the rate-limit settings from config.Default.
@@ -53,6 +65,11 @@ func LimitsFromConfig() Limits {
 		IPEnabled:       c.IPEnabled,
 		IPPerMinute:     c.IPPerMinute,
 		IPHeader:        c.IPHeader,
+		MaxConcurrent:   c.MaxConcurrent,
+		MaxTrackedKeys:  c.MaxTrackedKeys,
+
+		GraphQLMaxBodyBytes:  config.Default.GraphQL.MaxBodyBytes,
+		GraphQLMaxRootFields: config.Default.GraphQL.MaxRootFields,
 	}
 }
 
@@ -63,6 +80,8 @@ type Limiter struct {
 	limits Limits
 	issuer func(http.Handler) http.Handler
 	ip     func(http.Handler) http.Handler
+	// sem holds one token per in-flight request; nil means no cap.
+	sem chan struct{}
 }
 
 // NewLimiter builds a Limiter. Unset (non-positive) numbers and an empty
@@ -77,11 +96,26 @@ func NewLimiter(l Limits) *Limiter {
 	if l.IPHeader == "" {
 		l.IPHeader = defaultIPHeader
 	}
+	if l.MaxConcurrent == 0 {
+		l.MaxConcurrent = defaultMaxConcurrent
+	}
+	if l.MaxTrackedKeys <= 0 {
+		l.MaxTrackedKeys = defaultMaxTrackedKeys
+	}
+	if l.GraphQLMaxBodyBytes <= 0 {
+		l.GraphQLMaxBodyBytes = defaultMaxBodyBytes
+	}
+	if l.GraphQLMaxRootFields <= 0 {
+		l.GraphQLMaxRootFields = defaultMaxRootFields
+	}
 	lim := &Limiter{limits: l}
+	if l.MaxConcurrent > 0 {
+		lim.sem = make(chan struct{}, l.MaxConcurrent)
+	}
 	// The issuer quota is keyed by the issuer *address*, never by the raw
 	// Authorization header: every ECDSA signature differs, so keying on the
 	// header would hand out a new bucket per token.
-	lim.issuer = httprate.Limit(l.IssuerPerMinute, window, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+	lim.issuer = httprate.Limit(l.IssuerPerMinute, window, httprate.WithLimitCounter(newLRUCounter(l.MaxTrackedKeys)), httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 		if c, ok := r.Context().Value(TokenCtxKey).(*Claims); ok {
 			return "issuer:" + strings.ToLower(c.Address), nil
 		}
@@ -90,7 +124,7 @@ func NewLimiter(l Limits) *Limiter {
 		return "issuer:", nil
 	}))
 	if l.IPEnabled {
-		lim.ip = httprate.Limit(l.IPPerMinute, window, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+		lim.ip = httprate.Limit(l.IPPerMinute, window, httprate.WithLimitCounter(newLRUCounter(l.MaxTrackedKeys)), httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 			return "ip:" + ClientIP(r, l.IPHeader), nil
 		}))
 	}
@@ -109,10 +143,36 @@ func (l *Limiter) byIP(next http.Handler) http.Handler {
 	return l.ip(next)
 }
 
-// byIssuerAndIP applies the per-IP quota (if enabled) and then the per-issuer
-// quota.
+// concurrent caps how many requests run at once, whoever they claim to be: a
+// request that finds every slot taken gets 503 instead of queueing. It does not
+// depend on the client address or on the issuer, so neither rotating IP
+// headers nor minting new signing keys gets around it.
+func (l *Limiter) concurrent(next http.Handler) http.Handler {
+	if l.sem == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case l.sem <- struct{}{}:
+			defer func() { <-l.sem }()
+			next.ServeHTTP(w, r)
+		default:
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		}
+	})
+}
+
+// anonymous guards endpoints that need no token: per-IP quota (if enabled),
+// then the concurrency cap.
+func (l *Limiter) anonymous(next http.Handler) http.Handler {
+	return l.byIP(l.concurrent(next))
+}
+
+// byIssuerAndIP guards an authenticated, non-whitelisted request: per-IP quota
+// (if enabled), per-issuer quota, then the concurrency cap.
 func (l *Limiter) byIssuerAndIP(next http.Handler) http.Handler {
-	return l.byIP(l.issuer(next))
+	return l.byIP(l.issuer(l.concurrent(next)))
 }
 
 // ClientIP returns the caller's address for rate limiting. It prefers the
