@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iotexproject/iotex-address/address"
 	"github.com/iotexproject/iotex-analyser-api/api"
+	"github.com/iotexproject/iotex-analyser-api/common"
 	"github.com/iotexproject/iotex-analyser-api/common/actions"
 	"github.com/iotexproject/iotex-analyser-api/config"
 	"github.com/iotexproject/iotex-analyser-api/db"
@@ -34,13 +34,9 @@ func (s *StakingService) VoteByHeight(ctx context.Context, req *api.VoteByHeight
 	}
 	height := req.GetHeight()
 	for _, addr := range req.GetAddress() {
-		if addr[:2] == "0x" || addr[:2] == "0X" {
-			add, err := address.FromHex(addr)
-			if err != nil {
-				return nil, err
-			}
-
-			addr = add.String()
+		addr, err := common.NormalizeAddress("address", addr)
+		if err != nil {
+			return nil, err
 		}
 		stakeAmounts, voteWeights, err := actions.GetStakedBucketByVoterAndHeight(addr, height)
 		if err != nil {
@@ -73,22 +69,17 @@ func (s *StakingService) CandidateVoteByHeight(ctx context.Context, req *api.Can
 	if height == 0 {
 		height = pluginHeight
 	} else if height > pluginHeight {
-		return nil, fmt.Errorf("request height greater than plugin height, %d > %d", height, pluginHeight)
+		return nil, status.Errorf(codes.InvalidArgument, "request height greater than plugin height, %d > %d", height, pluginHeight)
 	}
 	resp := &api.CandidateVoteByHeightResponse{
 		Height: height,
 	}
 	g := new(errgroup.Group)
 	for _, addr := range req.GetAddress() {
-		if addr[:2] == "0x" || addr[:2] == "0X" {
-			add, err := address.FromHex(addr)
-			if err != nil {
-				return nil, err
-			}
-
-			addr = add.String()
+		addr, err := common.NormalizeAddress("address", addr)
+		if err != nil {
+			return nil, err
 		}
-		addr := addr
 		g.Go(func(ctx context.Context) error {
 			stakings, err := getCandidateStaking(height, addr)
 			if err != nil {
@@ -133,7 +124,7 @@ func (s *StakingService) BucketByID(ctx context.Context, req *api.BucketByIDRequ
 	if height == 0 {
 		height = pluginHeight
 	} else if height > pluginHeight {
-		return nil, fmt.Errorf("request height greater than plugin height, %d > %d", height, pluginHeight)
+		return nil, status.Errorf(codes.InvalidArgument, "request height greater than plugin height, %d > %d", height, pluginHeight)
 	}
 	bucketIDs := req.GetBucketId()
 	resp := &api.BucketByIDResponse{Height: height}
@@ -578,18 +569,15 @@ var bucketVersionMap = map[string]versionConfig{
 func (s *StakingService) GetBucketList(ctx context.Context, req *api.GetBucketListRequest) (*api.GetBucketListResponse, error) {
 	resp := &api.GetBucketListResponse{}
 	gormDB := db.DB()
-	limit := req.GetLimit()
-	if limit <= 0 {
-		limit = 20
-	}
-	offset := req.GetOffset()
+	limit := int64(common.PageLimitSigned(req.GetLimit(), 20))
+	offset := int64(common.PageOffsetSigned(req.GetOffset()))
 	version := req.GetVersion()
 	if version == "" {
 		version = "native"
 	}
 	vc, ok := bucketVersionMap[version]
 	if !ok {
-		return nil, errors.Errorf("unknown bucket version: %s", version)
+		return nil, status.Errorf(codes.InvalidArgument, "unknown bucket version: %s", version)
 	}
 	startTime := intervalToUnixSeconds(req.GetInterval())
 	field, order := parseBucketSortParam(req.GetSort())
@@ -641,11 +629,8 @@ func (s *StakingService) GetBucketList(ctx context.Context, req *api.GetBucketLi
 func (s *StakingService) GetBucketsByBucketId(ctx context.Context, req *api.GetBucketsByBucketIdRequest) (*api.GetBucketsByBucketIdResponse, error) {
 	resp := &api.GetBucketsByBucketIdResponse{}
 	gormDB := db.DB()
-	limit := req.GetLimit()
-	if limit <= 0 {
-		limit = 20
-	}
-	offset := req.GetOffset()
+	limit := int64(common.PageLimitSigned(req.GetLimit(), 20))
+	offset := int64(common.PageOffsetSigned(req.GetOffset()))
 	bucketID := req.GetBucketId()
 	version := req.GetVersion()
 	if version == "" {
@@ -653,7 +638,7 @@ func (s *StakingService) GetBucketsByBucketId(ctx context.Context, req *api.GetB
 	}
 	vc, ok := bucketVersionMap[version]
 	if !ok {
-		return nil, errors.Errorf("unknown bucket version: %s", version)
+		return nil, status.Errorf(codes.InvalidArgument, "unknown bucket version: %s", version)
 	}
 
 	var rows []bucketExRow
@@ -718,7 +703,7 @@ func (s *StakingService) GetBucketByBucketId(ctx context.Context, req *api.GetBu
 	}
 	vc, ok := bucketVersionMap[version]
 	if !ok {
-		return nil, errors.Errorf("unknown bucket version: %s", version)
+		return nil, status.Errorf(codes.InvalidArgument, "unknown bucket version: %s", version)
 	}
 
 	var row bucketExRow
@@ -769,11 +754,8 @@ func (s *StakingService) GetBucketByBucketId(ctx context.Context, req *api.GetBu
 func (s *StakingService) GetNativeBuckets(ctx context.Context, req *api.GetNativeBucketsRequest) (*api.GetNativeBucketsResponse, error) {
 	resp := &api.GetNativeBucketsResponse{}
 	gormDB := db.DB()
-	limit := req.GetLimit()
-	if limit <= 0 {
-		limit = 20
-	}
-	offset := req.GetOffset()
+	limit := int64(common.PageLimitSigned(req.GetLimit(), 20))
+	offset := int64(common.PageOffsetSigned(req.GetOffset()))
 
 	q := `SELECT DISTINCT ON (bucket_id)
 		staking_buckets.action_hash, staking_buckets.bucket_id,

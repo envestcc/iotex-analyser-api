@@ -34,10 +34,9 @@ const (
 	maxUnifiedEpochSpan = 100000
 
 	// maxUnifiedFetch bounds what one UnifiedVoterRewards call pulls from each
-	// leg when the caller asks for an unbounded page. common.PageSize returns 0
-	// for a pagination message that omits `first`, and gorm renders Limit(0) as
-	// no LIMIT at all, so without this a single request would materialise the
-	// voter's entire history from both sources.
+	// leg. offset+limit can exceed what is reasonable for a deep page, and a
+	// single request must not materialise the voter's entire history from both
+	// sources. (common.PageSize itself now always returns a bounded limit.)
 	maxUnifiedFetch = 10000
 )
 

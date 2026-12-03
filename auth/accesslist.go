@@ -41,6 +41,10 @@ func (k *contextKey) String() string {
 
 type Claims struct {
 	*jwt.JWT
+	// Address is the issuer's IoTeX address (io1...), derived from the issuer
+	// public key once the signature has been verified. Empty on a Claims that
+	// did not come from Authenticate.
+	Address string
 }
 
 func (c *Claims) AllowRead() bool {

@@ -68,5 +68,14 @@ GraphQL Playground Support
 
 http://localhost:8889/graphql
 
+## Access control and limits
+
+* **Authentication.** REST and GraphQL calls carry `Authorization: Bearer <JWT>`. The JWT is signed with the caller's own IoTeX key and its issuer is the caller's identity. `VoteByHeight`, `BucketByID` and `Erc20TokenBalanceByHeight` do not need a token. `GET /graphql` without a `query` parameter shows the playground; a `GET` with `query=` and every `POST` need a token.
+* **Rate limiting.** Requests are counted per issuer address (`rateLimit.issuerPerMinute`, default 5/minute; whitelisted issuers are exempt). An optional per-client-IP quota (`rateLimit.ipEnabled`, `ipPerMinute` default 120/minute) also covers the unauthenticated endpoints and `/graphql`. It is **off by default**.
+  **Before turning `rateLimit.ipEnabled` on, the nginx in front of this service must be configured with `set_real_ip_from <trusted proxy ranges>` and `real_ip_header CF-Connecting-IP`, and must set `proxy_set_header X-Real-IP $remote_addr;`.** Without that, every request appears to come from the proxy and shares a single quota. The service trusts the configured header (`rateLimit.ipHeader`, default `X-Real-IP`), so the HTTP port must only be reachable through that proxy.
+* **Page size.** `pagination.maxPageSize` (default 5000) is the most rows one request returns; larger `first`/`limit`/`size` values are clamped to it.
+* **Errors.** Failures that are not deliberate client errors (invalid argument, not found, ...) are returned as `Internal: internal error`; details are logged server side.
+* **Native gRPC.** `server.grpcListenHost` (default: all interfaces) and `server.grpcDisableReflection` (default: `false`, i.e. reflection on) control the gRPC listener. Production deployments should use `127.0.0.1` and `grpcDisableReflection: true`. See `config.yml`.
+
 ## License
 This project is licensed under the [Apache License 2.0](LICENSE).

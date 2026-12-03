@@ -108,7 +108,7 @@ func registerProxyAPIService(ctx context.Context, mux *runtime.ServeMux) error {
 }
 
 func registerGraphQLAPIService(ctx context.Context, mux *graphqlruntime.ServeMux) error {
-	addr := fmt.Sprintf("127.0.0.1:%d", config.Default.Server.GrpcAPIPort)
+	addr := config.Default.Server.GrpcDialAddr()
 	conn, err := grpc.DialContext(ctx, addr, grpc.WithInsecure(), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MaxRecvMsgSize)))
 	if err != nil {
 		return err
@@ -152,73 +152,108 @@ func registerGraphQLAPIService(ctx context.Context, mux *graphqlruntime.ServeMux
 	return nil
 }
 
-// StartGRPCService starts the GRPC service
-func StartGRPCService(ctx context.Context) error {
-	lis, err := net.Listen("tcp", fmt.Sprintf(":%d", config.Default.Server.GrpcAPIPort))
-	if err != nil {
-		return err
-	}
+// grpcServerOptions returns the gRPC server options. The error sanitizer sits
+// inside the Prometheus interceptor (so metrics see the final code) and outside
+// the recovery interceptor (so a recovered panic is sanitized like any other
+// error).
+func grpcServerOptions() []grpc.ServerOption {
 	customFunc = func(p interface{}) (err error) {
 		log.Println("panic :", p, string(debug.Stack()))
-		return status.Errorf(codes.InvalidArgument, "Panic triggered")
+		return status.Error(codes.Internal, internalErrorMessage)
 	}
-	var options = []grpc.ServerOption{
+	return []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(MaxRecvMsgSize),
 		grpc.MaxSendMsgSize(MaxSendMsgSize),
-		grpc.StreamInterceptor(grpc_prometheus.StreamServerInterceptor),
+		grpc.StreamInterceptor(grpc_middleware.ChainStreamServer(
+			grpc_prometheus.StreamServerInterceptor,
+			errorSanitizingStreamInterceptor,
+		)),
 		grpc.UnaryInterceptor(grpc_middleware.ChainUnaryServer(
 			grpc_prometheus.UnaryServerInterceptor,
+			errorSanitizingUnaryInterceptor,
 			grpc_recovery.UnaryServerInterceptor(grpc_recovery.WithRecoveryHandler(customFunc)),
 		)),
 	}
+}
 
-	grpcServer := grpc.NewServer(options...)
+// StartGRPCService starts the GRPC service
+func StartGRPCService(ctx context.Context) error {
+	addr := config.Default.Server.GrpcListenAddr()
+	lis, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	log.Printf("gRPC listening on %s (reflection=%v)", lis.Addr(), config.Default.Server.GrpcReflectionEnabled())
+
+	grpcServer := grpc.NewServer(grpcServerOptions()...)
 	//serviceName: grpc.health.v1.Health
 	grpc_health_v1.RegisterHealthServer(grpcServer, health.NewServer())
 	registerAPIService(ctx, grpcServer)
 	grpc_prometheus.EnableHandlingTimeHistogram()
 	grpc_prometheus.Register(grpcServer)
-	reflection.Register(grpcServer)
+	if config.Default.Server.GrpcReflectionEnabled() {
+		reflection.Register(grpcServer)
+	}
 	return grpcServer.Serve(lis)
+}
+
+// playgroundHandler serves the GraphQL playground page.
+func playgroundHandler(templates embed.FS) (http.Handler, error) {
+	tmpl, err := template.ParseFS(templates, "templates/graphql-playground.html")
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if err := tmpl.Execute(w, nil); err != nil {
+			log.Printf("playground: %v", err)
+		}
+	}), nil
+}
+
+// newHTTPMux wires the public routes. api and graphql are the unguarded
+// handlers; this is where authentication and rate limiting are applied to them.
+func newHTTPMux(api, graphql, playground, docs http.Handler, limiter *auth.Limiter) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/graphql", instrument("graphql", recoverHTTP(auth.NewGraphQLMiddleware(limiter, playground)(graphql))))
+	mux.Handle("/docs/", instrument("docs", http.StripPrefix("/docs/", docs)))
+	mux.HandleFunc("/healthz", healthzHandler)
+	mux.Handle("/", instrument("api", recoverHTTP(auth.NewRESTMiddleware(limiter)(api))))
+	mux.Handle("/metrics", promhttp.Handler())
+	return mux
 }
 
 // StartGRPCProxyService starts the GRPC API Proxy service
 func StartGRPCProxyService(templates embed.FS) error {
-	gwmux := runtime.NewServeMux()
+	gwmux := runtime.NewServeMux(runtime.WithErrorHandler(gatewayErrorHandler))
 	ctx := context.Background()
 	if err := registerProxyAPIService(ctx, gwmux); err != nil {
 		return err
 	}
 
-	playgroundMiddleware := func(ctx context.Context, w http.ResponseWriter, r *http.Request) (context.Context, error) {
-		if r.Method == "GET" {
-			tmpl, err := template.ParseFS(templates, "templates/graphql-playground.html")
-			if err != nil {
-				return ctx, err
-			}
-			if err := tmpl.Execute(w, nil); err != nil {
-				return ctx, err
-			}
-		}
-		return ctx, nil
+	playground, err := playgroundHandler(templates)
+	if err != nil {
+		return err
 	}
-	graphqlMux := graphqlruntime.NewServeMux(playgroundMiddleware, auth.JWTTokenValid())
+	// Authentication and rate limiting happen in front of this mux (see
+	// newHTTPMux), so it carries no middlewares of its own.
+	graphqlMux := graphqlruntime.NewServeMux()
 	if err := registerGraphQLAPIService(ctx, graphqlMux); err != nil {
 		return err
 	}
 
-	http.Handle("/graphql", instrument("graphql", graphqlMux))
 	fsys, err := fs.Sub(DocsHTML, "docs-html")
 	if err != nil {
 		log.Fatal(err)
 	}
-	http.Handle("/docs/", instrument("docs", http.StripPrefix("/docs/", http.FileServer(http.FS(fsys)))))
-	http.HandleFunc("/healthz", healthzHandler)
-	http.Handle("/", instrument("api", auth.JWTTokenMiddleware(auth.CheckWhiteListMiddleware(gwmux))))
-	http.Handle("/metrics", promhttp.Handler())
+	limiter := auth.NewLimiter(auth.LimitsFromConfig())
+	limits := limiter.Limits()
+	log.Printf("rate limit: issuer=%d/min ip.enabled=%v ip=%d/min ip.header=%s",
+		limits.IssuerPerMinute, limits.IPEnabled, limits.IPPerMinute, limits.IPHeader)
+	mux := newHTTPMux(gwmux, graphqlMux, playground, http.FileServer(http.FS(fsys)), limiter)
 
 	port := fmt.Sprintf(":%d", config.Default.Server.HTTPAPIPort)
-	return http.ListenAndServe(port, nil)
+	return http.ListenAndServe(port, mux)
 }
 
 // healthzHandler is an unauthenticated LB probe: pings the DB and returns 200/503.

@@ -10,6 +10,7 @@ import (
 	"database/sql"
 
 	"github.com/iotexproject/iotex-analyser-api/api"
+	"github.com/iotexproject/iotex-analyser-api/common"
 	"github.com/iotexproject/iotex-analyser-api/db"
 	"github.com/pkg/errors"
 	"google.golang.org/grpc/codes"
@@ -25,13 +26,13 @@ func (s *StakingService) GetStakingHistory(ctx context.Context, req *api.GetStak
 	if addr == "" {
 		return nil, status.Errorf(codes.InvalidArgument, "owner_address is required")
 	}
-	limit := req.GetLimit()
-	if limit == 0 {
-		limit = 25
-	}
+	limit := common.PageLimit(req.GetLimit(), 25)
 	page := req.GetPage()
 	if page < 1 {
 		page = 1
+	}
+	if page > common.MaximumPage {
+		page = common.MaximumPage
 	}
 	offset := (page - 1) * limit
 

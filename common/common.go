@@ -3,7 +3,10 @@ package common
 import (
 	"github.com/iotexproject/iotex-address/address"
 	"github.com/iotexproject/iotex-analyser-api/api/pagination"
+	"github.com/iotexproject/iotex-analyser-api/config"
 	"github.com/pkg/errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -11,8 +14,9 @@ const (
 	HexPrefix = "0x"
 	// DefaultPageSize is the size of page when pagination parameters are not set
 	DefaultPageSize = 200
-	// MaximumPageSize is the maximum size of page
-	MaximumPageSize = 50000
+	// FallbackMaxPageSize is the page-size ceiling used when
+	// config.Pagination.MaxPageSize is unset or zero.
+	FallbackMaxPageSize = 1000
 	// MaximumPage is the maximum page number
 	MaximumPage = 100000
 )
@@ -30,15 +34,64 @@ var (
 	ErrActionTypeNotSupported = errors.New("action type is not supported")
 )
 
-// PageSize returns the size of page
+// MaxPageSize is the largest page a single request may obtain. It is read from
+// config.Default.Pagination.MaxPageSize at call time.
+func MaxPageSize() uint64 {
+	if m := config.Default.Pagination.MaxPageSize; m > 0 {
+		return m
+	}
+	return FallbackMaxPageSize
+}
+
+// PageLimit bounds a caller-supplied page size (or "limit"/"size"/"count"
+// field) to [1, MaxPageSize()]. Zero means "not specified" and yields def, which
+// is itself bounded, so no input can produce an unbounded query.
+func PageLimit(n, def uint64) uint64 {
+	if n == 0 {
+		n = def
+	}
+	if m := MaxPageSize(); n > m {
+		return m
+	}
+	if n == 0 {
+		return 1
+	}
+	return n
+}
+
+// PageLimitSigned is PageLimit for int64 request fields; non-positive values
+// count as "not specified".
+func PageLimitSigned(n int64, def uint64) uint64 {
+	if n <= 0 {
+		return PageLimit(0, def)
+	}
+	return PageLimit(uint64(n), def)
+}
+
+// PageOffsetOf bounds a caller-supplied skip/offset to MaximumPage.
+func PageOffsetOf(n uint64) uint64 {
+	if n > MaximumPage {
+		return MaximumPage
+	}
+	return n
+}
+
+// PageOffsetSigned is PageOffsetOf for int64 request fields; negative values
+// become 0.
+func PageOffsetSigned(n int64) uint64 {
+	if n <= 0 {
+		return 0
+	}
+	return PageOffsetOf(uint64(n))
+}
+
+// PageSize returns the size of page: DefaultPageSize when pagination or its
+// "first" is omitted, and never more than MaxPageSize().
 func PageSize(req *pagination.Pagination) uint64 {
 	if req == nil {
-		return DefaultPageSize
+		return PageLimit(0, DefaultPageSize)
 	}
-	if req.GetFirst() > MaximumPageSize {
-		return MaximumPageSize
-	}
-	return req.GetFirst()
+	return PageLimit(req.GetFirst(), DefaultPageSize)
 }
 
 // PageOffset returns the offset of page
@@ -46,10 +99,7 @@ func PageOffset(req *pagination.Pagination) uint64 {
 	if req == nil {
 		return 0
 	}
-	if req.GetSkip() > MaximumPage {
-		return MaximumPage
-	}
-	return req.GetSkip()
+	return PageOffsetOf(req.GetSkip())
 }
 
 // PageSortBy returns the sort by of page
@@ -60,18 +110,32 @@ func PageSortBy(req *pagination.Pagination) string {
 	return req.GetOrder()
 }
 
-// Address returns the io address from the given string
-func Address(addr string) (*string, error) {
-	if len(addr) < 2 {
-		return nil, address.ErrInvalidAddr
+// NormalizeAddress validates addr and returns its io1... form. A 0x/0X hex
+// address is converted; any other non-empty string is returned unchanged
+// (callers query by exact match). Empty, too-short and malformed hex
+// addresses are rejected with codes.InvalidArgument rather than panicking on a
+// slice of the prefix.
+func NormalizeAddress(field, addr string) (string, error) {
+	// No valid address is shorter than three characters; this also keeps the
+	// prefix slice below in range and rejects a bare "0x".
+	if len(addr) < 3 {
+		return "", status.Errorf(codes.InvalidArgument, "invalid %s", field)
 	}
 	if addr[:2] == "0x" || addr[:2] == "0X" {
 		add, err := address.FromHex(addr)
 		if err != nil {
-			return nil, err
+			return "", status.Errorf(codes.InvalidArgument, "invalid %s", field)
 		}
-
-		addr = add.String()
+		return add.String(), nil
 	}
-	return &addr, nil
+	return addr, nil
+}
+
+// Address returns the io address from the given string
+func Address(addr string) (*string, error) {
+	out, err := NormalizeAddress("address", addr)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

@@ -111,7 +111,7 @@ func (s *DelegateService) BookKeeping(ctx context.Context, req *api.BookKeepingR
 	epochRewardPerc := req.GetEpochRewardPerc()
 
 	if epochRewardPerc > 100 || blockRewardPerc > 100 || foundationBonusPerc > 100 {
-		return nil, errors.New("percentage should be 0-100")
+		return nil, status.Error(codes.InvalidArgument, "percentage should be 0-100")
 	}
 	rewards, err := rewards.GetBookkeeping(ctx, startEpoch, epochCount, delegateName, epochRewardPerc, blockRewardPerc, foundationBonusPerc)
 	if err != nil {
@@ -144,7 +144,7 @@ func (s *DelegateService) BookKeeping(ctx context.Context, req *api.BookKeepingR
 		first = page.GetFirst()
 	}
 	if skip >= uint64(resp.Count) {
-		return nil, errors.New("invalid pagination skip number")
+		return nil, status.Error(codes.InvalidArgument, "invalid pagination skip number")
 	}
 	if resp.Count-skip < first {
 		first = resp.Count - skip

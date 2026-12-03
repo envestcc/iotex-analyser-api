@@ -276,11 +276,14 @@ func (s *ChainService) GetBlocks(ctx context.Context, req *api.GetBlocksRequest)
 	resp := &api.GetBlocksResponse{}
 
 	page := req.GetPage()
-	limit := req.GetLimit()
+	limit := common.PageLimit(req.GetLimit(), common.DefaultPageSize)
 	beforeHeight := req.GetBeforeHeight()
 
 	if page <= 0 {
 		page = 1
+	}
+	if page > common.MaximumPage {
+		page = common.MaximumPage
 	}
 
 	var start uint64
@@ -291,7 +294,11 @@ func (s *ChainService) GetBlocks(ctx context.Context, req *api.GetBlocksRequest)
 		if err != nil {
 			return nil, err
 		}
-		start = height - (page-1)*limit
+		skip := (page - 1) * limit
+		if skip >= height {
+			return resp, nil // the page lies before the first block
+		}
+		start = height - skip
 	}
 
 	gormDB := db.DB()

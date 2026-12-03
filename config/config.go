@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io/ioutil"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/imdario/mergo"
@@ -23,6 +25,15 @@ var (
 		Server: Server{
 			GrpcAPIPort: 8888,
 			HTTPAPIPort: 8889,
+		},
+		RateLimit: RateLimit{
+			IssuerPerMinute: 5,
+			IPEnabled:       false,
+			IPPerMinute:     120,
+			IPHeader:        "X-Real-IP",
+		},
+		Pagination: Pagination{
+			MaxPageSize: 5000,
 		},
 		Database: Database{
 			Driver: "postgres",
@@ -62,6 +73,37 @@ type (
 	Server struct {
 		GrpcAPIPort int `yaml:"grpcApiPort" env:"GRPC_API_PORT"`
 		HTTPAPIPort int `yaml:"httpApiPort" env:"HTTP_API_PORT"`
+		// GrpcListenHost is the interface the native gRPC server binds to.
+		// Empty (the default) binds every interface, which is the historical
+		// behaviour. Set it to 127.0.0.1 when only the in-process GraphQL
+		// gateway and local tooling need to reach gRPC.
+		GrpcListenHost string `yaml:"grpcListenHost" env:"GRPC_LISTEN_HOST"`
+		// GrpcDisableReflection turns gRPC server reflection off. It is phrased
+		// as a "disable" flag so that the zero value keeps the historical
+		// default (reflection on) and so that an env value of `true` is not
+		// lost in the env/YAML merge, which only overrides with non-zero values.
+		GrpcDisableReflection bool `yaml:"grpcDisableReflection" env:"GRPC_DISABLE_REFLECTION"`
+	}
+	// RateLimit configures request quotas. All windows are one minute.
+	RateLimit struct {
+		// IssuerPerMinute is the quota for each JWT issuer address
+		// (non-whitelisted issuers only).
+		IssuerPerMinute int `yaml:"issuerPerMinute" env:"RATE_LIMIT_ISSUER_PER_MINUTE"`
+		// IPEnabled turns on the per-client-IP quota for REST, GraphQL and the
+		// unauthenticated endpoints. Off by default: it is only meaningful when
+		// the reverse proxy in front of this service sets IPHeader to the real
+		// client address (see README).
+		IPEnabled   bool `yaml:"ipEnabled" env:"RATE_LIMIT_IP_ENABLED"`
+		IPPerMinute int  `yaml:"ipPerMinute" env:"RATE_LIMIT_IP_PER_MINUTE"`
+		// IPHeader names the request header that carries the client IP. When
+		// the header is absent or not an IP, the connection's RemoteAddr is used.
+		IPHeader string `yaml:"ipHeader" env:"RATE_LIMIT_IP_HEADER"`
+	}
+	// Pagination bounds list endpoints.
+	Pagination struct {
+		// MaxPageSize is the largest page a caller can obtain in one request;
+		// larger requests are clamped to it.
+		MaxPageSize uint64 `yaml:"maxPageSize" env:"MAX_PAGE_SIZE"`
 	}
 	Database struct {
 		Driver   string `yaml:"driver" env:"DB_DRIVER"`
@@ -93,9 +135,11 @@ type (
 		HermesRewardVaultAddresses []string `yaml:"hermesRewardVaultAddresses"`
 	}
 	Config struct {
-		Server   Server   `yaml:"server"`
-		Database Database `yaml:"database"`
-		RPC      string   `yaml:"rpc" env:"CHAIN_GRPC_ENDPOINT"`
+		Server     Server     `yaml:"server"`
+		RateLimit  RateLimit  `yaml:"rateLimit"`
+		Pagination Pagination `yaml:"pagination"`
+		Database   Database   `yaml:"database"`
+		RPC        string     `yaml:"rpc" env:"CHAIN_GRPC_ENDPOINT"`
 		// RPCInsecure dials the chain endpoint without TLS. Defaults to false
 		// so production endpoints keep their transport credentials; a local
 		// node serves plaintext gRPC and otherwise fails every chain-meta
@@ -112,6 +156,26 @@ type (
 		Genesis            Genesis `yaml:"genesis"`
 	}
 )
+
+// GrpcReflectionEnabled reports whether gRPC reflection should be registered.
+func (s Server) GrpcReflectionEnabled() bool {
+	return !s.GrpcDisableReflection
+}
+
+// GrpcListenAddr is the address the native gRPC server listens on.
+func (s Server) GrpcListenAddr() string {
+	return net.JoinHostPort(s.GrpcListenHost, strconv.Itoa(s.GrpcAPIPort))
+}
+
+// GrpcDialAddr is the address in-process clients (the GraphQL gateway) use to
+// reach the gRPC server: loopback unless a specific interface is configured.
+func (s Server) GrpcDialAddr() string {
+	host := s.GrpcListenHost
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, strconv.Itoa(s.GrpcAPIPort))
+}
 
 // String masks the DB password so accidentally logging the config (e.g.
 // main.go's startup `loaded config: %+v` line) doesn't leak the plaintext

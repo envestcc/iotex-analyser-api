@@ -29,13 +29,9 @@ func AccountBalanceByHeight(height uint64, addresses []string) ([]*big.Int, erro
 	db := db.DB()
 	addres := make([]string, 0)
 	for _, addr := range addresses {
-		if addr[:2] == "0x" || addr[:2] == "0X" {
-			add, err := address.FromHex(addr)
-			if err != nil {
-				return nil, err
-			}
-			addr = add.String()
-
+		addr, err := NormalizeAddress("address", addr)
+		if err != nil {
+			return nil, err
 		}
 		addres = append(addres, addr)
 	}
@@ -57,13 +53,9 @@ func AccountBalanceByHeight(height uint64, addresses []string) ([]*big.Int, erro
 	}
 
 	for _, addr := range addresses {
-		if addr[:2] == "0x" || addr[:2] == "0X" {
-			add, err := address.FromHex(addr)
-			if err != nil {
-				return nil, err
-			}
-			addr = add.String()
-
+		addr, err := NormalizeAddress("address", addr)
+		if err != nil {
+			return nil, err
 		}
 		addr = strings.ToLower(addr)
 		if results[addr] == nil {

@@ -1,6 +1,33 @@
 server:
   grpcApiPort: 8888
   httpApiPort: 8889
+  # Native gRPC listener. The values below are the defaults (all interfaces,
+  # reflection on) so existing deployments keep working after an upgrade.
+  # Recommended for production, where only this process's GraphQL gateway and
+  # local tooling need gRPC:
+  #   grpcListenHost: 127.0.0.1
+  #   grpcDisableReflection: true
+  # Env overrides: GRPC_LISTEN_HOST, GRPC_DISABLE_REFLECTION.
+  grpcListenHost: ""
+  grpcDisableReflection: false
+# Request quotas, per minute. Env overrides: RATE_LIMIT_ISSUER_PER_MINUTE,
+# RATE_LIMIT_IP_ENABLED, RATE_LIMIT_IP_PER_MINUTE, RATE_LIMIT_IP_HEADER.
+rateLimit:
+  # Per JWT issuer address (whitelisted issuers are never limited).
+  issuerPerMinute: 5
+  # Per client IP, for REST, GraphQL and the unauthenticated endpoints.
+  # Leave OFF until the reverse proxy sets the real client address (see
+  # "Rate limiting" in the README); otherwise every user is counted as the
+  # proxy's address.
+  ipEnabled: false
+  ipPerMinute: 120
+  # Header the reverse proxy sets to the client IP; RemoteAddr is used when the
+  # header is missing or not an IP.
+  ipHeader: X-Real-IP
+pagination:
+  # Largest page one request can fetch; bigger "first"/"limit"/"size" values are
+  # clamped to it. Env override: MAX_PAGE_SIZE.
+  maxPageSize: 5000
 database:
   driver: postgres
   host: localhost

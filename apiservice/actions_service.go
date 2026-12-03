@@ -7,6 +7,7 @@ import (
 
 	"github.com/iotexproject/iotex-address/address"
 	"github.com/iotexproject/iotex-analyser-api/api"
+	"github.com/iotexproject/iotex-analyser-api/common"
 	"github.com/iotexproject/iotex-analyser-api/db"
 	"github.com/pkg/errors"
 	"google.golang.org/grpc/codes"
@@ -29,27 +30,19 @@ func (s *ActionsService) GetEvmTransferDetailListByAddress(ctx context.Context, 
 		Count: 0,
 	}
 	db := db.DB()
-	addr := req.GetAddress()
-	if addr[:2] == "0x" || addr[:2] == "0X" {
-		add, err := address.FromHex(addr)
-		if err != nil {
-			return nil, err
-		}
-
-		addr = add.String()
+	addr, err := common.NormalizeAddress("address", req.GetAddress())
+	if err != nil {
+		return nil, err
 	}
-	offset := req.GetOffset()
-	size := req.GetSize()
-	if size == 0 {
-		size = 25
-	}
+	offset := common.PageOffsetOf(req.GetOffset())
+	size := common.PageLimit(req.GetSize(), 25)
 	sort := req.GetSort()
 	if sort != "asc" && sort != "desc" {
 		sort = "asc"
 	}
 
 	var count int64
-	err := db.Table("block_receipt_transaction a").Where("a.sender=? or a.recipient=?", addr, addr).Count(&count).Error
+	err = db.Table("block_receipt_transaction a").Where("a.sender=? or a.recipient=?", addr, addr).Count(&count).Error
 
 	if err != nil {
 		return nil, err
@@ -95,20 +88,12 @@ func (s *ActionsService) GetAllActionsByAddress(ctx context.Context, req *api.Ac
 		Count: 0,
 	}
 	db := db.DB()
-	addr := req.GetAddress()
-	if addr[:2] == "0x" || addr[:2] == "0X" {
-		add, err := address.FromHex(addr)
-		if err != nil {
-			return nil, err
-		}
-
-		addr = add.String()
+	addr, err := common.NormalizeAddress("address", req.GetAddress())
+	if err != nil {
+		return nil, err
 	}
-	offset := req.GetOffset()
-	size := req.GetSize()
-	if size == 0 {
-		size = 25
-	}
+	offset := common.PageOffsetOf(req.GetOffset())
+	size := common.PageLimit(req.GetSize(), 25)
 	sort := req.GetSort()
 	if sort != "asc" && sort != "desc" {
 		sort = "asc"
@@ -117,7 +102,7 @@ func (s *ActionsService) GetAllActionsByAddress(ctx context.Context, req *api.Ac
 	query := `(select a.block_height,a.action_hash,a.amount,a.sender,a.recipient, 'xrc20' as rtype from token_erc20 a where a.sender=? or a.recipient=?) union all (SELECT a.block_height,a.action_hash,a.amount,a.sender,a.recipient, 'native' as rtype FROM block_action_partition a where a.sender=? or a.recipient=?) union all (SELECT a.block_height,a.action_hash,a.amount,a.sender,a.recipient,'evmtransfer' as rtype FROM block_receipt_transaction a where a.sender=? or a.recipient=?)`
 	coutQuery := `select count(*) from(` + query + `)c`
 	var count int64
-	err := db.Raw(coutQuery, addr, addr, addr, addr, addr, addr).Scan(&count).Error
+	err = db.Raw(coutQuery, addr, addr, addr, addr, addr, addr).Scan(&count).Error
 
 	if err != nil {
 		return nil, err

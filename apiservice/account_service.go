@@ -6,7 +6,6 @@ import (
 	"math/big"
 	"strings"
 
-	"github.com/iotexproject/iotex-address/address"
 	"github.com/iotexproject/iotex-analyser-api/api"
 	"github.com/iotexproject/iotex-analyser-api/common"
 	"github.com/iotexproject/iotex-analyser-api/common/accounts"
@@ -54,23 +53,15 @@ func (s *AccountService) Erc20TokenBalanceByHeight(ctx context.Context, req *api
 		ContractAddress: req.GetContractAddress(),
 	}
 	contractAddress := req.GetContractAddress()
-	if len(contractAddress) > 2 && (contractAddress[:2] == "0x" || contractAddress[:2] == "0X") {
-		add, err := address.FromHex(contractAddress)
-		if err != nil {
-			return nil, err
-		}
-
-		contractAddress = add.String()
+	contractAddress, err := common.NormalizeAddress("contract_address", contractAddress)
+	if err != nil {
+		return nil, err
 	}
 	addres := make([]string, 0)
 	for _, addr := range req.GetAddress() {
-		if len(addr) > 2 && addr[:2] == "0x" || addr[:2] == "0X" {
-			add, err := address.FromHex(addr)
-			if err != nil {
-				return nil, err
-			}
-			addr = add.String()
-
+		addr, err := common.NormalizeAddress("address", addr)
+		if err != nil {
+			return nil, err
 		}
 		addres = append(addres, addr)
 	}
@@ -101,10 +92,7 @@ func (s *AccountService) ActiveAccounts(ctx context.Context, req *api.ActiveAcco
 	db := db.DB()
 	resp := &api.ActiveAccountsResponse{}
 
-	count := req.GetCount()
-	if count == 0 {
-		count = 100
-	}
+	count := common.PageLimit(req.GetCount(), 100)
 	query := "SELECT DISTINCT sender, block_height FROM block_action_partition ORDER BY block_height desc limit ?"
 
 	var results []struct {
@@ -401,11 +389,8 @@ func (s *AccountService) GetTopAccountsByBalance(ctx context.Context, req *api.G
 	resp := &api.GetTopAccountsByBalanceResponse{}
 	gormDB := db.DB()
 
-	limit := req.GetLimit()
-	if limit <= 0 {
-		limit = 20
-	}
-	offset := req.GetOffset()
+	limit := int64(common.PageLimitSigned(req.GetLimit(), 20))
+	offset := int64(common.PageOffsetSigned(req.GetOffset()))
 
 	var count int64
 	if err := gormDB.WithContext(ctx).Raw("SELECT COUNT(1) FROM account_income_count").Scan(&count).Error; err != nil {

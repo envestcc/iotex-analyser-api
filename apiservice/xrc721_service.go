@@ -183,6 +183,15 @@ func (s *XRC721Service) XRC721TokenHolderAddresses(ctx context.Context, req *api
 	return resp, nil
 }
 
+// maxNFTTransferCount bounds GetNFTTransferListResponse.Count. Each of the three
+// source tables is scanned for at most this many matching rows, so the count
+// costs O(maxNFTTransferCount) however large the tables grow. The returned
+// Count is therefore exact while it is below maxNFTTransferCount, and equals
+// maxNFTTransferCount ("at least that many") otherwise. Count == 0 still means
+// there are no matching transfers. Paging past the cap keeps working: the page
+// query does not depend on Count.
+const maxNFTTransferCount = 10000
+
 // GetNFTTransferList returns NFT transfers (xrc721 + xrc1155) with optional contract/address filters.
 func (s *XRC721Service) GetNFTTransferList(ctx context.Context, req *api.GetNFTTransferListRequest) (*api.GetNFTTransferListResponse, error) {
 	resp := &api.GetNFTTransferListResponse{}
@@ -192,12 +201,15 @@ func (s *XRC721Service) GetNFTTransferList(ctx context.Context, req *api.GetNFTT
 		return nil, err
 	}
 
-	// count
+	// count: bounded, see maxNFTTransferCount for the semantics of the result.
 	var count int64
-	countUnion, countArgs := filter.union(1000000)
+	countUnion, countArgs := filter.union(maxNFTTransferCount)
 	countQ := fmt.Sprintf("SELECT COUNT(*) FROM (%s) t", countUnion)
 	if err := gormDB.WithContext(ctx).Raw(countQ, countArgs...).Scan(&count).Error; err != nil {
 		return nil, errors.Wrap(err, "failed to count NFT transfers")
+	}
+	if count > maxNFTTransferCount {
+		count = maxNFTTransferCount
 	}
 	resp.Count = count
 	if count == 0 {

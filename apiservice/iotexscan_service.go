@@ -23,6 +23,7 @@ import (
 
 	"github.com/iotexproject/iotex-address/address"
 	"github.com/iotexproject/iotex-analyser-api/api"
+	"github.com/iotexproject/iotex-analyser-api/common"
 	"github.com/iotexproject/iotex-analyser-api/db"
 	"github.com/pkg/errors"
 	"google.golang.org/grpc/codes"
@@ -139,11 +140,7 @@ func (s *IotexscanService) GetTxListByAddress(ctx context.Context, req *api.Tran
 		return nil, status.Errorf(codes.InvalidArgument, "address is required")
 	}
 	sort := normSort(req.GetSort())
-	limit := req.GetOffset()
-	if limit == 0 {
-		limit = 25
-	}
-	skip := (max64(req.GetPage(), 1) - 1) * limit
+	limit, skip := transferPage(req.GetOffset(), req.GetPage())
 
 	rangeFrag, rangeArgs := blockRangeClause("b.block_height", req.GetStartBlock(), req.GetEndBlock())
 
@@ -427,11 +424,7 @@ func (s *IotexscanService) GetTxListInternal(ctx context.Context, req *api.Inter
 		return nil, status.Errorf(codes.InvalidArgument, "invalid address: %v", err)
 	}
 	sort := normSort(req.GetSort())
-	limit := req.GetOffset()
-	if limit == 0 {
-		limit = 25
-	}
-	skip := (max64(req.GetPage(), 1) - 1) * limit
+	limit, skip := transferPage(req.GetOffset(), req.GetPage())
 
 	// Ported from kit account.txlistinternal
 	// (block_receipt_transactions brt JOIN account_meta on contract sender).
@@ -495,11 +488,7 @@ func (s *IotexscanService) GetContractLogs(ctx context.Context, req *api.GetCont
 	if addr == "" {
 		return nil, status.Errorf(codes.InvalidArgument, "address is required")
 	}
-	limit := req.GetOffset()
-	if limit == 0 {
-		limit = 25
-	}
-	skip := (max64(req.GetPage(), 1) - 1) * limit
+	limit, skip := transferPage(req.GetOffset(), req.GetPage())
 
 	// Ported from kit log.getLogs (block_receipt_logs brl LEFT JOIN block_action ba).
 	query := `SELECT
@@ -814,14 +803,23 @@ func parseTransferReq(req *api.TransferListRequest, blockCol string) (
 	if err != nil {
 		return "", "", 0, 0, "", "", nil, status.Errorf(codes.InvalidArgument, "invalid contract_address: %v", err)
 	}
-	limit = req.GetOffset()
-	if limit == 0 {
-		limit = 25
-	}
-	skip = (max64(req.GetPage(), 1) - 1) * limit
+	limit, skip = transferPage(req.GetOffset(), req.GetPage())
 	sort = normSort(req.GetSort())
 	rangeFrag, rangeArgs = blockRangeClause(blockCol, req.GetStartBlock(), req.GetEndBlock())
 	return addr, contract, limit, skip, sort, rangeFrag, rangeArgs, nil
+}
+
+// transferPage derives the page size and row offset for the Etherscan-style
+// list requests, where "offset" carries the page size and "page" is 1-based.
+// Both are bounded, so neither the LIMIT nor (page-1)*limit can run away or
+// overflow.
+func transferPage(pageSize, page uint64) (limit, skip uint64) {
+	limit = common.PageLimit(pageSize, 25)
+	page = max64(page, 1)
+	if page > common.MaximumPage {
+		page = common.MaximumPage
+	}
+	return limit, (page - 1) * limit
 }
 
 func max64(a, b uint64) uint64 {
