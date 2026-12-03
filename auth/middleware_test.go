@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ const (
 type testIssuer struct {
 	key  crypto.PrivateKey
 	addr string
+	mu   sync.Mutex
 	n    int64
 }
 
@@ -40,6 +42,27 @@ func (i *testIssuer) token(t *testing.T) string {
 	i.n++
 	tok, err := jwt.SignJWT(time.Now().Unix()-1000+i.n, time.Now().Add(time.Hour).Unix(), AnalyserAPI, jwt.READ, i.key)
 	require.NoError(t, err)
+	return tok
+}
+
+// newTestIssuerRaw / tokenRaw are the goroutine-safe variants (no *testing.T).
+func newTestIssuerRaw() *testIssuer {
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		panic(err)
+	}
+	return &testIssuer{key: key, addr: key.PublicKey().Address().String()}
+}
+
+func (i *testIssuer) tokenRaw() string {
+	i.mu.Lock()
+	i.n++
+	n := i.n
+	i.mu.Unlock()
+	tok, err := jwt.SignJWT(time.Now().Unix()-1000+n, time.Now().Add(time.Hour).Unix(), AnalyserAPI, jwt.READ, i.key)
+	if err != nil {
+		panic(err)
+	}
 	return tok
 }
 
@@ -338,6 +361,6 @@ func TestLimiterDefaults(t *testing.T) {
 	l := NewLimiter(Limits{})
 	require.Equal(t, Limits{
 		IssuerPerMinute: 5, IPEnabled: false, IPPerMinute: 120, IPHeader: "X-Real-IP",
-		MaxConcurrent: 64, MaxTrackedKeys: 100000, GraphQLMaxBodyBytes: 64 * 1024, GraphQLMaxRootFields: 10,
+		MaxConcurrent: 64, MaxTrackedKeys: 100000, GraphQLMaxBodyBytes: 64 * 1024, GraphQLMaxRootFields: 10, GraphQLMaxNodes: 10000,
 	}, l.Limits())
 }

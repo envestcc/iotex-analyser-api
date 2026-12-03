@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -118,36 +117,6 @@ func TestConcurrencyCapCanBeDisabled(t *testing.T) {
 }
 
 // ---- bounded counters ---------------------------------------------------------
-
-func TestLRUCounterIsBounded(t *testing.T) {
-	c := newLRUCounter(100)
-	w := time.Now().Truncate(time.Minute)
-	for i := 0; i < 10000; i++ {
-		require.NoError(t, c.Increment(fmt.Sprintf("issuer:%d", i), w))
-		require.LessOrEqual(t, c.len(), 100)
-	}
-	require.Equal(t, 100, c.len())
-	// The most recent keys survive, the oldest were dropped.
-	cur, _, _ := c.Get("issuer:9999", w, w.Add(-time.Minute))
-	require.Equal(t, 1, cur)
-	cur, _, _ = c.Get("issuer:0", w, w.Add(-time.Minute))
-	require.Equal(t, 0, cur)
-}
-
-func TestLRUCounterKeepsActiveKeys(t *testing.T) {
-	c := newLRUCounter(3)
-	w := time.Now().Truncate(time.Minute)
-	prev := w.Add(-time.Minute)
-	require.NoError(t, c.Increment("hot", w))
-	for i := 0; i < 10; i++ {
-		require.NoError(t, c.Increment(fmt.Sprintf("cold%d", i), w))
-		cur, _, _ := c.Get("hot", w, prev) // touching keeps it recent
-		require.Equal(t, 1, cur)
-	}
-	require.NoError(t, c.Increment("hot", w))
-	cur, _, _ := c.Get("hot", w, prev)
-	require.Equal(t, 2, cur)
-}
 
 func TestLimiterCountersStayBoundedUnderKeyRotation(t *testing.T) {
 	// 300 distinct issuers through a limiter that tracks at most 50 keys must

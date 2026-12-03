@@ -44,6 +44,7 @@ var (
 		GraphQL: GraphQL{
 			MaxBodyBytes:  64 * 1024,
 			MaxRootFields: 10,
+			MaxNodes:      10000,
 		},
 		Pagination: Pagination{
 			MaxPageSize: 5000,
@@ -127,6 +128,10 @@ type (
 		// MaxRootFields is the most root fields (aliases and expanded
 		// fragments included) one operation may select.
 		MaxRootFields int `yaml:"maxRootFields" env:"GRAPHQL_MAX_ROOT_FIELDS"`
+		// MaxNodes bounds how many selections (fields, fragment spreads,
+		// inline fragments) the pre-execution analysis of one request may
+		// visit; a request over it is rejected.
+		MaxNodes int `yaml:"maxNodes" env:"GRAPHQL_MAX_NODES"`
 	}
 	// Pagination bounds list endpoints.
 	Pagination struct {

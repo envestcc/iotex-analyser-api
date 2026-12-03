@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -59,16 +60,20 @@ func (l *Limiter) checkGraphQLRequest(w http.ResponseWriter, r *http.Request) bo
 		req.Query, req.OperationName = string(raw), ""
 	}
 
-	n, err := countRootFields(req.Query, req.OperationName, l.limits.GraphQLMaxRootFields)
-	if err != nil {
-		badGraphQLRequest(w, "invalid query")
-		return false
-	}
-	if n > l.limits.GraphQLMaxRootFields {
+	n, err := countRootFields(r.Context(), req.Query, req.OperationName, l.limits.GraphQLMaxRootFields, l.limits.GraphQLMaxNodes)
+	switch {
+	case err == nil && n <= l.limits.GraphQLMaxRootFields:
+		return true
+	case err == nil:
 		badGraphQLRequest(w, "query selects too many fields")
-		return false
+	case errors.Is(err, errTooComplex):
+		badGraphQLRequest(w, "query is too complex")
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		badGraphQLRequest(w, "request canceled")
+	default:
+		badGraphQLRequest(w, "invalid query")
 	}
-	return true
+	return false
 }
 
 func badGraphQLRequest(w http.ResponseWriter, msg string) {
@@ -83,24 +88,57 @@ func badGraphQLRequest(w http.ResponseWriter, msg string) {
 	w.Write(body) // nolint: errcheck
 }
 
+var (
+	errNoOperation     = errors.New("no operation to execute")
+	errUnknownFragment = errors.New("unknown fragment")
+	errCyclicFragment  = errors.New("fragment cycle")
+	errTooComplex      = errors.New("query is too complex")
+)
+
+// maxNesting bounds how deeply inline fragments and fragment spreads may nest
+// at the root of an operation.
+const maxNesting = 32
+
 // countRootFields returns how many root fields the operation selects, with
-// fragments expanded. Counting stops as soon as the total passes limit, so a
-// fragment that fans out cannot make the count itself expensive; the returned
-// value is then some number above limit rather than the exact total. When
-// operationName is empty every operation in the document is considered and the
-// largest count wins.
-func countRootFields(query, operationName string, limit int) (int, error) {
+// fragments expanded, or an error when the document is not acceptable: it does
+// not parse, spreads an undefined fragment, has a fragment cycle, selects no
+// operation, or is too large to analyse within maxNodes visited selections.
+// When operationName is empty every operation in the document is considered
+// and the largest count wins.
+//
+// The cost is linear in the size of the document. Each fragment is analysed
+// once and its field count reused wherever it is spread (so a document in which
+// every fragment spreads the next one twice costs the same as one that spreads
+// it once), counts saturate just above limit, and every selection visited,
+// whatever its kind, is charged against maxNodes. ctx is checked while walking.
+func countRootFields(ctx context.Context, query, operationName string, limit, maxNodes int) (int, error) {
+	// Syntax errors are reported by the GraphQL parser together with a rendering
+	// of the offending source line whose cost grows with the square of the
+	// column. Feeding it a document whose lines are all short (and whose lexical
+	// errors have already been ruled out) keeps that cost bounded without
+	// changing what the document means.
+	normalized, err := normalizeSource(query)
+	if err != nil {
+		return 0, err
+	}
 	doc, err := parser.Parse(parser.ParseParams{
-		Source:  query,
+		Source:  normalized,
 		Options: parser.ParseOptions{NoLocation: true, NoSource: true},
 	})
 	if err != nil {
 		return 0, err
 	}
-	fragments := map[string]*ast.FragmentDefinition{}
+	c := &docCounter{
+		ctx:       ctx,
+		frags:     map[string]*ast.FragmentDefinition{},
+		memo:      map[string]int{},
+		active:    map[string]bool{},
+		limit:     limit,
+		maxVisits: maxNodes,
+	}
 	for _, d := range doc.Definitions {
 		if f, ok := d.(*ast.FragmentDefinition); ok && f.Name != nil {
-			fragments[f.Name.Value] = f
+			c.frags[f.Name.Value] = f
 		}
 	}
 	most, found := 0, false
@@ -113,10 +151,12 @@ func countRootFields(query, operationName string, limit int) (int, error) {
 			continue
 		}
 		found = true
-		budget := limit + 1
-		count(op.SelectionSet, fragments, &budget, 0)
-		if used := limit + 1 - budget; used > most {
-			most = used
+		n, err := c.set(op.SelectionSet, 0)
+		if err != nil {
+			return 0, err
+		}
+		if n > most {
+			most = n
 		}
 	}
 	if !found {
@@ -125,33 +165,82 @@ func countRootFields(query, operationName string, limit int) (int, error) {
 	return most, nil
 }
 
-var errNoOperation = errors.New("no operation to execute")
+type docCounter struct {
+	ctx       context.Context
+	frags     map[string]*ast.FragmentDefinition
+	memo      map[string]int
+	active    map[string]bool
+	limit     int
+	visits    int
+	maxVisits int
+}
 
-// count walks a selection set, consuming budget for each field. It returns
-// early once the budget is exhausted.
-func count(set *ast.SelectionSet, fragments map[string]*ast.FragmentDefinition, budget *int, depth int) {
-	if set == nil {
-		return
+// set counts the fields a selection set contributes at the root, saturating at
+// limit+1.
+func (c *docCounter) set(ss *ast.SelectionSet, depth int) (int, error) {
+	if ss == nil {
+		return 0, nil
 	}
-	for _, sel := range set.Selections {
-		if *budget <= 0 {
-			return
+	n := 0
+	for _, sel := range ss.Selections {
+		c.visits++
+		if c.visits > c.maxVisits {
+			return 0, errTooComplex
+		}
+		if c.visits&0xff == 0 {
+			if err := c.ctx.Err(); err != nil {
+				return 0, err
+			}
 		}
 		switch s := sel.(type) {
 		case *ast.Field:
-			*budget--
+			n++
 		case *ast.InlineFragment:
-			count(s.SelectionSet, fragments, budget, depth+1)
+			if depth >= maxNesting {
+				return 0, errTooComplex
+			}
+			k, err := c.set(s.SelectionSet, depth+1)
+			if err != nil {
+				return 0, err
+			}
+			n += k
 		case *ast.FragmentSpread:
-			if depth >= maxFragmentDepth {
-				*budget = 0 // cyclic or absurdly nested: treat as over the limit
-				return
+			if s.Name == nil {
+				return 0, errUnknownFragment
 			}
-			if s.Name != nil {
-				if f, ok := fragments[s.Name.Value]; ok {
-					count(f.SelectionSet, fragments, budget, depth+1)
-				}
+			k, err := c.fragment(s.Name.Value, depth+1)
+			if err != nil {
+				return 0, err
 			}
+			n += k
+		}
+		if n > c.limit {
+			return c.limit + 1, nil // already over; nothing more to learn
 		}
 	}
+	return n, nil
+}
+
+func (c *docCounter) fragment(name string, depth int) (int, error) {
+	if v, ok := c.memo[name]; ok {
+		return v, nil
+	}
+	f, ok := c.frags[name]
+	if !ok {
+		return 0, errUnknownFragment
+	}
+	if c.active[name] {
+		return 0, errCyclicFragment
+	}
+	if depth > maxNesting {
+		return 0, errTooComplex
+	}
+	c.active[name] = true
+	v, err := c.set(f.SelectionSet, depth)
+	delete(c.active, name)
+	if err != nil {
+		return 0, err
+	}
+	c.memo[name] = v
+	return v, nil
 }

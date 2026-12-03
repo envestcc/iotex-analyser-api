@@ -30,6 +30,7 @@ func TestHardeningDefaults(t *testing.T) {
 	require.Equal(t, 100000, c.RateLimit.MaxTrackedKeys)
 	require.Equal(t, int64(64*1024), c.GraphQL.MaxBodyBytes)
 	require.Equal(t, 10, c.GraphQL.MaxRootFields)
+	require.Equal(t, 10000, c.GraphQL.MaxNodes)
 	require.Equal(t, uint64(5000), c.Pagination.MaxPageSize)
 	require.False(t, c.Server.GrpcReflectionEnabled(), "reflection is off by default")
 	require.Equal(t, "127.0.0.1:8888", c.Server.GrpcListenAddr(), "native gRPC is loopback-only by default")
@@ -80,6 +81,7 @@ rateLimit:
 graphql:
   maxBodyBytes: 1024
   maxRootFields: 3
+  maxNodes: 50
 pagination:
   maxPageSize: 1000
 `)
@@ -91,6 +93,7 @@ pagination:
 	require.Equal(t, 500, c.RateLimit.MaxTrackedKeys)
 	require.Equal(t, int64(1024), c.GraphQL.MaxBodyBytes)
 	require.Equal(t, 3, c.GraphQL.MaxRootFields)
+	require.Equal(t, 50, c.GraphQL.MaxNodes)
 	require.Equal(t, uint64(1000), c.Pagination.MaxPageSize)
 }
 

@@ -38,6 +38,7 @@ const (
 	defaultMaxTrackedKeys  = 100000
 	defaultMaxBodyBytes    = 64 * 1024
 	defaultMaxRootFields   = 10
+	defaultMaxNodes        = 10000
 	window                 = time.Minute
 )
 
@@ -55,6 +56,9 @@ type Limits struct {
 	// GraphQLMaxBodyBytes and GraphQLMaxRootFields bound one /graphql request.
 	GraphQLMaxBodyBytes  int64
 	GraphQLMaxRootFields int
+	// GraphQLMaxNodes bounds how many selections the pre-execution analysis
+	// of one request may visit.
+	GraphQLMaxNodes int
 }
 
 // LimitsFromConfig reads the rate-limit settings from config.Default.
@@ -70,6 +74,7 @@ func LimitsFromConfig() Limits {
 
 		GraphQLMaxBodyBytes:  config.Default.GraphQL.MaxBodyBytes,
 		GraphQLMaxRootFields: config.Default.GraphQL.MaxRootFields,
+		GraphQLMaxNodes:      config.Default.GraphQL.MaxNodes,
 	}
 }
 
@@ -108,6 +113,9 @@ func NewLimiter(l Limits) *Limiter {
 	if l.GraphQLMaxRootFields <= 0 {
 		l.GraphQLMaxRootFields = defaultMaxRootFields
 	}
+	if l.GraphQLMaxNodes <= 0 {
+		l.GraphQLMaxNodes = defaultMaxNodes
+	}
 	lim := &Limiter{limits: l}
 	if l.MaxConcurrent > 0 {
 		lim.sem = make(chan struct{}, l.MaxConcurrent)
@@ -115,7 +123,7 @@ func NewLimiter(l Limits) *Limiter {
 	// The issuer quota is keyed by the issuer *address*, never by the raw
 	// Authorization header: every ECDSA signature differs, so keying on the
 	// header would hand out a new bucket per token.
-	lim.issuer = httprate.Limit(l.IssuerPerMinute, window, httprate.WithLimitCounter(newLRUCounter(l.MaxTrackedKeys)), httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+	lim.issuer = httprate.Limit(l.IssuerPerMinute, window, httprate.WithLimitCounter(newBoundedCounter(l.MaxTrackedKeys)), httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 		if c, ok := r.Context().Value(TokenCtxKey).(*Claims); ok {
 			return "issuer:" + strings.ToLower(c.Address), nil
 		}
@@ -124,7 +132,7 @@ func NewLimiter(l Limits) *Limiter {
 		return "issuer:", nil
 	}))
 	if l.IPEnabled {
-		lim.ip = httprate.Limit(l.IPPerMinute, window, httprate.WithLimitCounter(newLRUCounter(l.MaxTrackedKeys)), httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+		lim.ip = httprate.Limit(l.IPPerMinute, window, httprate.WithLimitCounter(newBoundedCounter(l.MaxTrackedKeys)), httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
 			return "ip:" + ClientIP(r, l.IPHeader), nil
 		}))
 	}
