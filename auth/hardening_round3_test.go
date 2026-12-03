@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iotexproject/iotex-antenna-go/v2/jwt"
 	"github.com/stretchr/testify/require"
 )
 
@@ -162,4 +163,87 @@ func TestExistingIdentityStaysLimitedUnderConcurrentKeyRotation(t *testing.T) {
 	close(stop)
 	wg.Wait()
 	require.Zero(t, violations, "the identity that exhausted its quota was re-admitted")
+}
+
+// ---- unauthenticated endpoints and whitelisted issuers --------------------------------
+
+func whitelistedIssuer(t *testing.T) (*testIssuer, func()) {
+	iss := newTestIssuer(t)
+	orig := whitelistID
+	whitelistID = append(append([]string{}, orig...), iss.addr)
+	return iss, func() { whitelistID = orig }
+}
+
+func TestWhitelistedTokenBypassesLimitsOnUnauthenticatedEndpoints(t *testing.T) {
+	iss, restore := whitelistedIssuer(t)
+	defer restore()
+	for _, path := range []string{
+		"/api.StakingService.VoteByHeight",
+		"/api.StakingService.BucketByID",
+		"/api.AccountService.Erc20TokenBalanceByHeight",
+	} {
+		t.Run(path, func(t *testing.T) {
+			// IP quota of 1, already used by an anonymous call.
+			l := NewLimiter(Limits{IPEnabled: true, IPPerMinute: 1, MaxConcurrent: 1})
+			be := &backend{}
+			h := NewRESTMiddleware(l)(be)
+			require.Equal(t, 200, do(h, "POST", path, "", nil).Code)
+			require.Equal(t, 429, do(h, "POST", path, "", nil).Code, "anonymous is limited")
+			// Concurrency cap exhausted as well.
+			l.sem <- struct{}{}
+			for i := 0; i < 5; i++ {
+				require.Equal(t, 200, do(h, "POST", path, bearer(iss.token(t)), nil).Code, "whitelisted request %d", i)
+			}
+			require.Contains(t, []int{http.StatusTooManyRequests, http.StatusServiceUnavailable},
+				do(h, "POST", path, bearer(newTestIssuer(t).token(t)), nil).Code,
+				"another issuer is still limited")
+		})
+	}
+}
+
+func TestWhitelistedTokenOnUnauthenticatedEndpointSeesClaims(t *testing.T) {
+	iss, restore := whitelistedIssuer(t)
+	defer restore()
+	var seen *Claims
+	h := NewRESTMiddleware(NewLimiter(Limits{}))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen, _ = r.Context().Value(TokenCtxKey).(*Claims)
+	}))
+	require.Equal(t, 200, do(h, "POST", unauthPath, bearer(iss.token(t)), nil).Code)
+	require.NotNil(t, seen)
+	require.Equal(t, iss.addr, seen.Address)
+}
+
+func TestOtherCallersOnUnauthenticatedEndpointsStayAnonymous(t *testing.T) {
+	expired := func(i *testIssuer) string {
+		tok, err := jwt.SignJWT(time.Now().Add(-2*time.Hour).Unix(), time.Now().Add(-time.Hour).Unix(), AnalyserAPI, jwt.READ, i.key)
+		require.NoError(t, err)
+		return tok
+	}
+	wl, restore := whitelistedIssuer(t) // whitelisted, but the token below is expired
+	defer restore()
+	for name, authz := range map[string]string{
+		"no token":                  "",
+		"other issuer":              bearer(newTestIssuer(t).token(t)),
+		"garbage":                   "Bearer not-a-jwt",
+		"malformed (empty issuer)":  bearer(malformedTokens(t)["empty issuer"]),
+		"wrong scheme":              "Basic abcdefgh",
+		"expired whitelisted token": bearer(expired(wl)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Per-IP quota applies and the response is never a 401.
+			l := NewLimiter(Limits{IPEnabled: true, IPPerMinute: 2, MaxConcurrent: -1})
+			be := &backend{}
+			h := NewRESTMiddleware(l)(be)
+			require.Equal(t, 200, do(h, "POST", unauthPath, authz, nil).Code)
+			require.Equal(t, 200, do(h, "POST", unauthPath, authz, nil).Code)
+			require.Equal(t, 429, do(h, "POST", unauthPath, authz, nil).Code)
+			require.Equal(t, 2, be.hits)
+
+			// Concurrency cap applies too.
+			l = NewLimiter(Limits{MaxConcurrent: 1})
+			l.sem <- struct{}{}
+			h = NewRESTMiddleware(l)(&backend{})
+			require.Equal(t, http.StatusServiceUnavailable, do(h, "POST", unauthPath, authz, nil).Code)
+		})
+	}
 }

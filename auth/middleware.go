@@ -94,7 +94,8 @@ func Authenticate(authorization string) (claims *Claims, err error) {
 // NewRESTMiddleware authenticates REST requests and enforces the rate limits:
 //
 //   - the unauthenticated endpoints skip the JWT check but are counted per
-//     client IP (when the IP quota is enabled);
+//     client IP (when the IP quota is enabled) and by the concurrency cap,
+//     unless the request carries a valid token from a whitelisted issuer;
 //   - whitelisted issuers are never limited;
 //   - every other issuer is counted per issuer address, and per client IP when
 //     the IP quota is enabled.
@@ -106,6 +107,18 @@ func NewRESTMiddleware(l *Limiter) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isUnauthenticatedAPI(r.URL.Path) {
 				ctx := context.WithValue(r.Context(), WhitelistCtxKey, true)
+				// A caller that presents a valid token from a whitelisted issuer
+				// is exempt from every limit here as everywhere else. Anything
+				// else -- no token, an invalid one, another issuer -- is treated
+				// as anonymous: these endpoints need no token, so a bad one is
+				// not an error.
+				if authz := r.Header.Get("Authorization"); authz != "" {
+					if claims, err := Authenticate(authz); err == nil && IsWhitelistedIssuer(claims.Address) {
+						ctx = context.WithValue(ctx, TokenCtxKey, claims)
+						h.ServeHTTP(w, r.WithContext(ctx))
+						return
+					}
+				}
 				l.anonymous(h).ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
